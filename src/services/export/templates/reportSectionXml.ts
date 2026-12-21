@@ -2,10 +2,16 @@ import type {
   BlockScenario,
   CommitteeReport,
   DemandAnalysisResult,
+  FreeBlockDistributionReport,
+  GraduationAuditReport,
+  HwpxTemplateMode,
+  MultiGradePoolReport,
   SimulationConfig,
   SubjectMeta,
+  TeacherCapacity,
 } from '../../../types/creditPlan';
 import { getBlockLabel } from '../../../types/creditPlan';
+import { deriveScenarioAnalysis } from '../../analyzer/scenarioMetrics';
 import { escapeXml } from './contentHpf';
 
 const PRINTABLE_WIDTH = 48190; // A4 59528 - left 5669 - right 5669
@@ -117,13 +123,40 @@ export interface ReportSectionInput {
   analysis: DemandAnalysisResult;
   scenario: BlockScenario;
   subjects: SubjectMeta[];
+  teacherCapacities?: TeacherCapacity[];
   report: CommitteeReport;
   config: SimulationConfig;
+  templateMode?: HwpxTemplateMode;
+  multiGradePool?: MultiGradePoolReport;
+  graduationAudit?: GraduationAuditReport;
+  freeBlockReport?: FreeBlockDistributionReport;
 }
 
 export function buildReportSectionXml(input: ReportSectionInput): string {
   nextId = 100;
-  const { analysis, scenario, subjects, report, config } = input;
+  const {
+    analysis: baseAnalysis,
+    scenario,
+    subjects,
+    teacherCapacities,
+    report,
+    config,
+    templateMode = config.hwpxTemplateMode ?? 'committee',
+    multiGradePool,
+    graduationAudit,
+    freeBlockReport,
+  } = input;
+
+  // 채택된 시나리오의 실제 분반·공동교육과정 상태를 표 1~3에 100% 반영
+  const fallbackCaps: TeacherCapacity[] =
+    teacherCapacities ??
+    baseAnalysis.departmentWorkloads.map((d) => ({
+      department: d.department,
+      teacherCount: d.teacherCount,
+      standardHoursPerTeacher: d.standardHoursPerTeacher,
+    }));
+  const analysis = deriveScenarioAnalysis(baseAnalysis, scenario, subjects, fallbackCaps);
+
   const subjectMap = new Map(subjects.map((s) => [s.id, s]));
   const todayStr = new Date().toLocaleDateString('ko-KR', {
     year: 'numeric',
@@ -136,6 +169,13 @@ export function buildReportSectionXml(input: ReportSectionInput): string {
       <hp:margin header="2835" footer="2835" gutter="0" left="5669" right="5669" top="5669" bottom="2835"/>
     </hp:pagePr>
   </hp:secPr>`;
+
+  const totalTeacherViolationCount =
+    scenario.verification.teacherViolations.length +
+    scenario.verification.individualTeacherViolations.length;
+  const totalRoomCreditViolationCount =
+    scenario.verification.roomViolations.length +
+    scenario.verification.creditBlockViolations.length;
 
   // 1. 개요 및 총괄 통계 표
   const overviewRows: TableCellSpec[][] = [
@@ -155,7 +195,7 @@ export function buildReportSectionXml(input: ReportSectionInput): string {
       { text: '채택 편성 시나리오', align: 'center' },
       { text: scenario.title, align: 'left' },
       { text: '총 개설 분반 / 시수', align: 'center' },
-      { text: `${scenario.placements.length}분반 / 주 ${analysis.totalRequiredHours}시간`, align: 'center' },
+      { text: `${analysis.totalSections}분반 / 주 ${analysis.totalRequiredHours}시간`, align: 'center' },
     ],
     [
       { text: '전수 충돌 검증 결과', align: 'center' },
@@ -163,15 +203,15 @@ export function buildReportSectionXml(input: ReportSectionInput): string {
         text: `충돌 ${scenario.verification.conflictStudents}명 (${scenario.verification.conflictRate}%), 정상 배정 ${scenario.verification.conflictFreeStudents}명`,
         align: 'left',
       },
-      { text: '교사 동시수업 / 정원초과', align: 'center' },
+      { text: '제약 점검(교사·교실·정원)', align: 'center' },
       {
-        text: `동시수업 위반 ${scenario.verification.teacherViolations.length}건 / 정원초과 ${scenario.verification.overCapacitySections.length}분반`,
+        text: `교사위반 ${totalTeacherViolationCount}건 / 교실·학점 ${totalRoomCreditViolationCount}건 / 정원초과 ${scenario.verification.overCapacitySections.length}분반`,
         align: 'center',
       },
     ],
   ];
 
-  // 2. 과목별 신청 인원·분반 수·소인수 여부 표
+  // 2. 과목별 신청 인원·분반 수·소인수 여부 표 (채택 시나리오 기준)
   const subjectRows: TableCellSpec[][] = analysis.subjectSummaries.map((s) => {
     const statusLabel = s.isJointCurriculum
       ? '공동교육과정 전환'
@@ -190,7 +230,7 @@ export function buildReportSectionXml(input: ReportSectionInput): string {
     ];
   });
 
-  // 3. 교과별 교원 시수 과부족 및 강사 소요 표
+  // 3. 교과별 교원 시수 과부족 및 강사 소요 표 (채택 시나리오 기준)
   const teacherRows: TableCellSpec[][] = analysis.departmentWorkloads.map((d) => {
     const balanceText =
       d.balanceHours >= 0 ? `+${d.balanceHours}시간 (여유)` : `${d.balanceHours}시간 (부족)`;
@@ -223,13 +263,20 @@ export function buildReportSectionXml(input: ReportSectionInput): string {
             .join(', ')
         : '배정 분반 없음';
 
-    const deptViolations = scenario.verification.teacherViolations.filter(
-      (v) => v.blockIndex === b
-    );
-    const status =
-      deptViolations.length === 0
-        ? '정상'
-        : deptViolations.map((v) => `${v.department} 교사초과`).join(', ');
+    const issues: string[] = [];
+    for (const v of scenario.verification.teacherViolations.filter((x) => x.blockIndex === b)) {
+      issues.push(`${v.department} 교사초과`);
+    }
+    for (const v of scenario.verification.individualTeacherViolations.filter((x) => x.blockIndex === b)) {
+      issues.push(`${v.teacherName} 동시수업`);
+    }
+    for (const v of scenario.verification.roomViolations.filter((x) => x.blockIndex === b)) {
+      issues.push(`${v.roomType} 초과`);
+    }
+    for (const v of scenario.verification.creditBlockViolations.filter((x) => x.blockIndex === b)) {
+      issues.push(`${v.subjectName} 학점불일치`);
+    }
+    const status = issues.length === 0 ? '정상' : issues.join(', ');
 
     return [
       { text: `${getBlockLabel(b)}블록`, align: 'center' },
@@ -238,6 +285,156 @@ export function buildReportSectionXml(input: ReportSectionInput): string {
       { text: status, align: 'center' },
     ];
   });
+
+  // 행정안전부 표준 공문서 기안문 양식 (K-에듀파인 전자결재 첨부용)
+  if (templateMode === 'draft') {
+    const draftDate = new Date().toLocaleDateString('ko-KR', {
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+    });
+    const draftParts: string[] = [
+      paragraph(config.schoolName, { paraPr: 1, charPr: 1, secPrXml }),
+      paragraph(`수신  내부결재`, { paraPr: 0, charPr: 0 }),
+      paragraph(`(경유)`, { paraPr: 0, charPr: 0 }),
+      paragraph(
+        `제목  ${config.academicYear} ${config.gradeLabel} 선택과목 개설 및 이동수업 블록 편성(안) 확정 보고`,
+        { paraPr: 0, charPr: 2 }
+      ),
+      paragraph(
+        `1. 관련: ${config.academicYear} ${config.schoolName} 고교학점제 교육과정 편성·운영 계획`,
+        { paraPr: 5, charPr: 0 }
+      ),
+      paragraph(
+        `2. ${config.gradeLabel} 선택과목 수요조사(참여 ${analysis.totalStudents}명) 결과를 토대로 「${scenario.title}」 기준 이동수업 편성(안)을 다음과 같이 확정·보고합니다.`,
+        { paraPr: 5, charPr: 0 }
+      ),
+      paragraph(
+        `가. 편성 총괄: 총 ${analysis.totalSections}분반(주 ${analysis.totalRequiredHours}시간), ${config.blockCount}개 블록(${getBlockLabel(0)}~${getBlockLabel(config.blockCount - 1)}), 수강 충돌 ${scenario.verification.conflictStudents}명(${scenario.verification.conflictRate}%)`,
+        { paraPr: 6, charPr: 0 }
+      ),
+      paragraph(
+        `1) 교원·교실·학점군 제약 점검: 교사 위반 ${totalTeacherViolationCount}건, 교실·학점군 위반 ${totalRoomCreditViolationCount}건, 정원 초과 ${scenario.verification.overCapacitySections.length}분반`,
+        { paraPr: 7, charPr: 0 }
+      ),
+      ...(freeBlockReport
+        ? [
+            paragraph(
+              `2) 학생 공강·홈베이스 수용 점검: 최대 공강 ${freeBlockReport.peakFreeCount}명(${getBlockLabel(freeBlockReport.peakBlockIndex)}블록) / 홈베이스 ${freeBlockReport.homebaseCapacity}석`,
+              { paraPr: 7, charPr: 0 }
+            ),
+          ]
+        : []),
+      ...(graduationAudit
+        ? [
+            paragraph(
+              `3) 2022 개정 192학점·필수이수학점 사전 점검: 적정 ${graduationAudit.compliantStudents}명(${graduationAudit.complianceRate}%), 지도 필요 ${graduationAudit.atRiskStudents}명`,
+              { paraPr: 7, charPr: 0 }
+            ),
+          ]
+        : []),
+      paragraph(`나. 최종 이동수업 블록 편성 현황`, { paraPr: 6, charPr: 3 }),
+      buildTableXml(
+        ['블록', '분반 수', '편성 과목 (분반, 배정 인원)', '제약 점검'],
+        blockRows,
+        [11, 10, 61, 18]
+      ),
+      paragraph(`다. 교과별 교원 시수 과부족 및 수급 대책`, { paraPr: 6, charPr: 3 }),
+      buildTableXml(
+        ['교과', '교사 수', '가용 시수', '총 분반', '필요 시수', '시수 과부족', '강사 소요 권고'],
+        teacherRows,
+        [12, 10, 13, 11, 13, 19, 22]
+      ),
+      paragraph(`라. 소인수 과목 및 운영 소견`, { paraPr: 6, charPr: 3 }),
+      multiLineParagraphs(report.committeeOpinion, 6, 0),
+      multiLineParagraphs(report.smallClassMeasures, 6, 0),
+      paragraph(
+        `붙임  1. 과목별 신청 인원 및 분반 편성 현황 1부.`,
+        { paraPr: 0, charPr: 0 }
+      ),
+      paragraph(
+        `      2. 학생·학부모 수강신청 확정 안내 가정통신문(안) 1부.  끝.`,
+        { paraPr: 0, charPr: 0 }
+      ),
+      paragraph(`${draftDate}`, { paraPr: 2, charPr: 5 }),
+      paragraph(`${config.schoolName}장`, { paraPr: 1, charPr: 2 }),
+
+      // 붙임 1: 과목별 분반 표 (페이지 나누기)
+      paragraph(`[붙임 1] 과목별 신청 인원, 분반 수 및 소인수 판별 현황`, {
+        paraPr: 0,
+        charPr: 2,
+        pageBreak: true,
+      }),
+      buildTableXml(
+        ['교과', '과목명', '유형', '학점', '신청', '분반', '평균', '개설 구분'],
+        subjectRows,
+        [11, 22, 12, 8, 9, 9, 9, 20]
+      ),
+
+      // 붙임 2: 가정통신문 (페이지 나누기)
+      paragraph('가 정 통 신 문', { paraPr: 1, charPr: 2, pageBreak: true }),
+      paragraph(report.parentNoticeTitle, { paraPr: 1, charPr: 1 }),
+      paragraph(`${config.schoolName} 교육과정부 | ${todayStr}`, { paraPr: 2, charPr: 5 }),
+      multiLineParagraphs(report.parentNoticeBody, 0, 0),
+      paragraph('■ 향후 일정 및 유의사항', { paraPr: 0, charPr: 2 }),
+      multiLineParagraphs(report.parentNoticeSchedule, 0, 0),
+      paragraph(`${todayStr}`, { paraPr: 1, charPr: 0 }),
+      paragraph(`${config.schoolName}장`, { paraPr: 1, charPr: 2 }),
+    ];
+
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<hs:sec xmlns:ha="http://www.hancom.co.kr/hwpml/2011/app" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hp10="http://www.hancom.co.kr/hwpml/2016/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core" xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head">
+${draftParts.join('\n')}
+</hs:sec>`;
+  }
+
+  // 기본 양식('committee'): 교육과정위원회 심의 보고서 + 통합 워크벤치 부록 + 가정통신문
+  const extraWorkbenchParts: string[] = [];
+  if (multiGradePool && multiGradePool.departments.length > 0) {
+    extraWorkbenchParts.push(
+      paragraph('6. 전 학년 통합 교원 시수 풀 및 공강·이수학점 사전 점검', {
+        paraPr: 0,
+        charPr: 2,
+      }),
+      buildTableXml(
+        ['교과', '전체 교사', '1학년 공통', '현재 선택', '타학년 선택', '합산 시수', '전학년 과부족'],
+        multiGradePool.departments.map((d) => [
+          { text: d.department, align: 'center' },
+          { text: `${d.schoolTotalTeachers}명`, align: 'center' },
+          { text: `${d.grade1CommonHours}h`, align: 'center' },
+          { text: `${d.currentGradeElectiveHours}h`, align: 'center' },
+          { text: `${d.otherElectiveHours}h`, align: 'center' },
+          { text: `${d.combinedRequiredHours}h`, align: 'center' },
+          {
+            text:
+              d.combinedBalanceHours >= 0
+                ? `+${d.combinedBalanceHours}h`
+                : `${d.combinedBalanceHours}h(부족)`,
+            align: 'center',
+          },
+        ]),
+        [14, 12, 13, 13, 14, 14, 20]
+      )
+    );
+  }
+  if (freeBlockReport) {
+    extraWorkbenchParts.push(
+      paragraph(
+        `• 학생 공강 분포(홈베이스 ${freeBlockReport.homebaseCapacity}석 기준): ${freeBlockReport.slots
+          .map((s) => `${getBlockLabel(s.blockIndex)}블록 ${s.freeStudentCount}명`)
+          .join(' / ')} (초과 블록 ${freeBlockReport.overflowBlocks.length}개)`,
+        { paraPr: 0, charPr: 0 }
+      )
+    );
+  }
+  if (graduationAudit) {
+    extraWorkbenchParts.push(
+      paragraph(
+        `• 2022 개정 192학점·교과군 필수이수 점검: 적정 ${graduationAudit.compliantStudents}명(${graduationAudit.complianceRate}%) / 사전 상담 권장 ${graduationAudit.atRiskStudents}명`,
+        { paraPr: 0, charPr: 0 }
+      )
+    );
+  }
 
   const parts: string[] = [
     paragraph(`${config.academicYear} 고교학점제 선택과목 개설 및 이동수업 편성 검토 보고서`, {
@@ -273,7 +470,7 @@ export function buildReportSectionXml(input: ReportSectionInput): string {
 
     paragraph('4. 최종 이동수업 블록 편성표 및 전수 충돌 검증 결과', { paraPr: 0, charPr: 2 }),
     buildTableXml(
-      ['블록', '분반 수', '편성 과목 (분반, 배정 인원)', '교사 동시수업 점검'],
+      ['블록', '분반 수', '편성 과목 (분반, 배정 인원)', '교사·교실·학점 점검'],
       blockRows,
       [11, 10, 61, 18]
     ),
@@ -285,6 +482,7 @@ export function buildReportSectionXml(input: ReportSectionInput): string {
     multiLineParagraphs(report.smallClassMeasures, 0, 0),
     paragraph('다. 교과별 교원 수급 및 시간강사 채용 권고', { paraPr: 0, charPr: 3 }),
     multiLineParagraphs(report.teacherSupplyRecommendations, 0, 0),
+    ...extraWorkbenchParts,
 
     // 페이지 나누기 후 학부모·학생 수강신청 확정 안내문(가정통신문 형식)
     paragraph('가 정 통 신 문', { paraPr: 1, charPr: 2, pageBreak: true }),

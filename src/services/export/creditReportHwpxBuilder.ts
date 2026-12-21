@@ -53,8 +53,11 @@ export async function buildCreditReportHwpx(
   });
   const blob = new Blob([uint8Array as BlobPart], { type: HWPX_MIMETYPE });
 
+  const mode = input.templateMode ?? input.config.hwpxTemplateMode ?? 'committee';
   const safeSchool = input.config.schoolName.replace(/[^\w가-힣-]/g, '');
-  const filename = `${safeSchool || 'CreditPlan'}_교육과정위원회_이동수업편성보고서.hwpx`;
+  const docSuffix =
+    mode === 'draft' ? '고교학점제_편성확정_기안문' : '교육과정위원회_이동수업편성보고서';
+  const filename = `${safeSchool || 'CreditPlan'}_${docSuffix}.hwpx`;
 
   return {
     blob,

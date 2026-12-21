@@ -14,6 +14,9 @@
  *   2 = 우측 정렬 (날짜/발신자)
  *   3 = 표 셀 좌측 정렬 (줄간격 135%)
  *   4 = 표 셀 가운데 정렬 (줄간격 135%)
+ *   5 = 행안부 공문서 1단계 항목(1.) 내어쓰기
+ *   6 = 행안부 공문서 2단계 항목(가.) 내어쓰기
+ *   7 = 행안부 공문서 3단계 항목(1)) 내어쓰기
  *
  * borderFillIDRef:
  *   1 = 기본 테두리 없음
@@ -156,7 +159,7 @@ export function buildHeaderXml(): string {
     <hh:numberings itemCnt="1">
       <hh:numbering id="1" start="0"/>
     </hh:numberings>
-    <hh:paraProperties itemCnt="5">
+    <hh:paraProperties itemCnt="8">
       <hh:paraPr id="0" tabPrIDRef="0" condense="0" fontLineHeight="0" snapToGrid="1" suppressLineNumbers="0" checked="0">
         <hh:align horizontal="JUSTIFY" vertical="BASELINE"/>
         <hh:heading type="NONE" idRef="0" level="0"/>
@@ -225,6 +228,48 @@ export function buildHeaderXml(): string {
           <hc:next value="0" unit="HWPUNIT"/>
         </hh:margin>
         <hh:lineSpacing type="PERCENT" value="135" unit="HWPUNIT"/>
+        <hh:border borderFillIDRef="1" offsetLeft="0" offsetRight="0" offsetTop="0" offsetBottom="0" connect="0" ignoreMargin="0"/>
+      </hh:paraPr>
+      <hh:paraPr id="5" tabPrIDRef="0" condense="0" fontLineHeight="0" snapToGrid="1" suppressLineNumbers="0" checked="0">
+        <hh:align horizontal="JUSTIFY" vertical="BASELINE"/>
+        <hh:heading type="NONE" idRef="0" level="0"/>
+        <hh:breakSetting breakLatinWord="KEEP_WORD" breakNonLatinWord="KEEP_WORD" widowOrphan="0" keepWithNext="0" keepLines="0" pageBreakBefore="0" lineWrap="BREAK"/>
+        <hh:margin>
+          <hc:intent value="-1400" unit="HWPUNIT"/>
+          <hc:left value="1400" unit="HWPUNIT"/>
+          <hc:right value="0" unit="HWPUNIT"/>
+          <hc:prev value="120" unit="HWPUNIT"/>
+          <hc:next value="240" unit="HWPUNIT"/>
+        </hh:margin>
+        <hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/>
+        <hh:border borderFillIDRef="1" offsetLeft="0" offsetRight="0" offsetTop="0" offsetBottom="0" connect="0" ignoreMargin="0"/>
+      </hh:paraPr>
+      <hh:paraPr id="6" tabPrIDRef="0" condense="0" fontLineHeight="0" snapToGrid="1" suppressLineNumbers="0" checked="0">
+        <hh:align horizontal="JUSTIFY" vertical="BASELINE"/>
+        <hh:heading type="NONE" idRef="0" level="0"/>
+        <hh:breakSetting breakLatinWord="KEEP_WORD" breakNonLatinWord="KEEP_WORD" widowOrphan="0" keepWithNext="0" keepLines="0" pageBreakBefore="0" lineWrap="BREAK"/>
+        <hh:margin>
+          <hc:intent value="-1400" unit="HWPUNIT"/>
+          <hc:left value="2800" unit="HWPUNIT"/>
+          <hc:right value="0" unit="HWPUNIT"/>
+          <hc:prev value="60" unit="HWPUNIT"/>
+          <hc:next value="180" unit="HWPUNIT"/>
+        </hh:margin>
+        <hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/>
+        <hh:border borderFillIDRef="1" offsetLeft="0" offsetRight="0" offsetTop="0" offsetBottom="0" connect="0" ignoreMargin="0"/>
+      </hh:paraPr>
+      <hh:paraPr id="7" tabPrIDRef="0" condense="0" fontLineHeight="0" snapToGrid="1" suppressLineNumbers="0" checked="0">
+        <hh:align horizontal="JUSTIFY" vertical="BASELINE"/>
+        <hh:heading type="NONE" idRef="0" level="0"/>
+        <hh:breakSetting breakLatinWord="KEEP_WORD" breakNonLatinWord="KEEP_WORD" widowOrphan="0" keepWithNext="0" keepLines="0" pageBreakBefore="0" lineWrap="BREAK"/>
+        <hh:margin>
+          <hc:intent value="-1400" unit="HWPUNIT"/>
+          <hc:left value="4200" unit="HWPUNIT"/>
+          <hc:right value="0" unit="HWPUNIT"/>
+          <hc:prev value="0" unit="HWPUNIT"/>
+          <hc:next value="140" unit="HWPUNIT"/>
+        </hh:margin>
+        <hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/>
         <hh:border borderFillIDRef="1" offsetLeft="0" offsetRight="0" offsetTop="0" offsetBottom="0" connect="0" ignoreMargin="0"/>
       </hh:paraPr>
     </hh:paraProperties>

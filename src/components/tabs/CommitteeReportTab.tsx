@@ -11,6 +11,7 @@ import type {
   BlockScenario,
   CommitteeReport,
   DemandAnalysisResult,
+  HwpxTemplateMode,
   SimulationConfig,
 } from '../../types/creditPlan';
 import { getBlockLabel } from '../../types/creditPlan';
@@ -24,13 +25,14 @@ interface CommitteeReportTabProps {
   isGenerating: boolean;
   isExportingHwpx: boolean;
   onUpdateConfig: (patch: Partial<SimulationConfig>) => void;
+  onUpdateHwpxTemplateMode: (mode: HwpxTemplateMode) => void;
   onUpdateReportField: <K extends keyof CommitteeReport>(
     field: K,
     value: CommitteeReport[K]
   ) => void;
   onGenerateWithGemini: () => Promise<void>;
   onRegenerateOffline: () => void;
-  onExportHwpx: () => Promise<void>;
+  onExportHwpx: (overrideMode?: HwpxTemplateMode) => Promise<void>;
 }
 
 export const CommitteeReportTab: React.FC<CommitteeReportTabProps> = ({
@@ -42,6 +44,7 @@ export const CommitteeReportTab: React.FC<CommitteeReportTabProps> = ({
   isGenerating,
   isExportingHwpx,
   onUpdateConfig,
+  onUpdateHwpxTemplateMode,
   onUpdateReportField,
   onGenerateWithGemini,
   onRegenerateOffline,
@@ -109,8 +112,8 @@ export const CommitteeReportTab: React.FC<CommitteeReportTabProps> = ({
           </div>
         </div>
 
-        {/* School Metadata Inputs */}
-        <div className="grid gap-3 sm:grid-cols-3 border-t border-slate-100 pt-3">
+        {/* School Metadata & HWPX Official Template Mode Selector */}
+        <div className="grid gap-3 sm:grid-cols-4 border-t border-slate-100 pt-3">
           <label className="text-xs">
             <span className="block font-medium text-slate-600 mb-1">학교명</span>
             <input
@@ -138,6 +141,18 @@ export const CommitteeReportTab: React.FC<CommitteeReportTabProps> = ({
               className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
             />
           </label>
+          <label className="text-xs">
+            <span className="block font-medium text-slate-600 mb-1">.hwpx 공문서 양식</span>
+            <select
+              aria-label="HWPX 공문서 양식 선택"
+              value={config.hwpxTemplateMode ?? 'committee'}
+              onChange={(e) => onUpdateHwpxTemplateMode(e.target.value as HwpxTemplateMode)}
+              className="w-full rounded-lg border border-indigo-200 bg-indigo-50/50 px-2.5 py-1.5 text-xs font-semibold text-indigo-900 focus:border-indigo-500 focus:outline-none"
+            >
+              <option value="committee">심의 보고서 + 가정통신문</option>
+              <option value="draft">행안부 표준 기안문 (K-에듀파인)</option>
+            </select>
+          </label>
         </div>
       </div>
 
@@ -155,7 +170,7 @@ export const CommitteeReportTab: React.FC<CommitteeReportTabProps> = ({
             <p className="mt-1 text-xs text-slate-500 tabular-nums">
               대상 {analysis.totalStudents}명 · {config.blockCount}개 이동수업 블록(
               {getBlockLabel(0)}~{getBlockLabel(config.blockCount - 1)}) · 총{' '}
-              {activeScenario.placements.length}분반 · 충돌{' '}
+              {analysis.totalSections}분반 (주 {analysis.totalRequiredHours}시간) · 충돌{' '}
               {activeScenario.verification.conflictStudents}명
             </p>
           </div>

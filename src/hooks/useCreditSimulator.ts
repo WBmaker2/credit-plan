@@ -1,23 +1,56 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import type {
-  AnonymizedStudent,
-  BlockScenario,
-  CommitteeReport,
-  DemandSnapshot,
-  LocalStudentMap,
-  ScenarioKey,
-  SimulationConfig,
-  SubjectMeta,
-  TeacherCapacity,
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  DEFAULT_ROOM_CAPACITIES,
+  type AnonymizedStudent,
+  type BlockScenario,
+  type CommitteeReport,
+  type CurriculumVersion,
+  type DemandSnapshot,
+  type GraduationCreditBaseline,
+  type HwpxTemplateMode,
+  type LocalStudentMap,
+  type OtherGradeWorkload,
+  type RoomCapacity,
+  type ScenarioKey,
+  type SectionPlacement,
+  type SimulationConfig,
+  type SubjectMeta,
+  type TeacherCapacity,
+  type TeacherProfile,
 } from '../types/creditPlan';
 import { analyzeDemand } from '../services/analyzer/demandAnalyzer';
 import { verifyBlockSchedule } from '../services/analyzer/conflictVerifier';
-import { solveAllScenariosOffline } from '../services/analyzer/localBlockSolver';
 import {
+  solveAllScenariosOffline,
+  type OfflineSolverMode,
+} from '../services/analyzer/localBlockSolver';
+import {
+  runBlockSolverAsync,
+  type SolverJobHandle,
+} from '../services/analyzer/solverWorkerClient';
+import { deriveScenarioAnalysis } from '../services/analyzer/scenarioMetrics';
+import {
+  analyzeMultiGradePool,
+  buildDefaultOtherGradeWorkloads,
+} from '../services/analyzer/multiGradePool';
+import {
+  DEFAULT_GRADUATION_BASELINE,
+  validateStudentGraduationCredits,
+} from '../services/analyzer/graduationCreditValidator';
+import { analyzeFreeBlockDistribution } from '../services/analyzer/freeBlockAnalyzer';
+import {
+  buildComciganBlockCsv,
+  buildNeisElectiveUploadCsv,
+} from '../services/export/timetableInteropExporter';
+import {
+  buildDefaultTeachersForSubjects,
   DEFAULT_SIMULATION_CONFIG,
   generateRealisticSampleDataset,
   parseDemandSurveyCsv,
   parseTeacherCapacityCsv,
+  parseTeacherProfilesCsv,
+  syncDepartmentCapacitiesFromTeachers,
+  type CsvColumnMapping,
 } from '../services/privacy/studentAnonymizer';
 import {
   buildOfflineCommitteeReport,
@@ -31,6 +64,14 @@ import {
 } from '../services/export/blockCsvExporter';
 import { buildCreditReportHwpx } from '../services/export/creditReportHwpxBuilder';
 import {
+  buildAttendanceRosterZip,
+  buildTeacherTimetableCsv,
+} from '../services/export/attendanceRosterExporter';
+import {
+  exportZeroPiiProjectBundle,
+  parseProjectBundleJson,
+} from '../services/export/projectBundleIo';
+import {
   deleteSnapshot,
   listSnapshots,
   saveSnapshot,
@@ -41,15 +82,36 @@ export interface ToastNotice {
   message: string;
 }
 
+export interface SolverProgressState {
+  percent: number;
+  stageLabel: string;
+  mode: OfflineSolverMode;
+}
+
+interface EditableHistoryState {
+  config: SimulationConfig;
+  subjects: SubjectMeta[];
+  teacherCapacities: TeacherCapacity[];
+  teachers: TeacherProfile[];
+  customScenarios: Record<ScenarioKey, BlockScenario> | null;
+  activeScenarioKey: ScenarioKey;
+}
+
+const MAX_HISTORY = 30;
+
 export function useCreditSimulator() {
-  // Initial realistic 300-student × 18-subject dataset
-  const initialSample = useMemo(() => generateRealisticSampleDataset(300, 20260302), []);
+  // 기본 2022 개정 교육과정 300명 × 18과목 현실 모의 데이터셋
+  const initialSample = useMemo(
+    () => generateRealisticSampleDataset(300, 20260302, '2022'),
+    []
+  );
 
   const [config, setConfig] = useState<SimulationConfig>(DEFAULT_SIMULATION_CONFIG);
   const [subjects, setSubjects] = useState<SubjectMeta[]>(initialSample.subjects);
   const [teacherCapacities, setTeacherCapacities] = useState<TeacherCapacity[]>(
     initialSample.teacherCapacities
   );
+  const [teachers, setTeachers] = useState<TeacherProfile[]>(initialSample.teachers);
   const [anonymizedStudents, setAnonymizedStudents] = useState<AnonymizedStudent[]>(
     initialSample.anonymizedStudents
   );
@@ -57,8 +119,9 @@ export function useCreditSimulator() {
     initialSample.localStudentMap
   );
   const [dataSourceLabel, setDataSourceLabel] = useState<string>(
-    '기본 샘플 데이터 (300명 × 18과목 택3)'
+    '2022 개정 기본 샘플 (300명 × 18과목 택3)'
   );
+  const [isAnonymousSnapshotLoaded, setIsAnonymousSnapshotLoaded] = useState(false);
 
   // API Key (BYOK, localStorage)
   const [apiKey, setApiKeyState] = useState<string>(() => loadStoredApiKey());
@@ -72,6 +135,10 @@ export function useCreditSimulator() {
   const [optimizationSummary, setOptimizationSummary] = useState<string>('');
   const [pythonLog, setPythonLog] = useState<string>('');
 
+  // Undo / Redo Stacks
+  const [undoStack, setUndoStack] = useState<EditableHistoryState[]>([]);
+  const [redoStack, setRedoStack] = useState<EditableHistoryState[]>([]);
+
   // Report state
   const [committeeReport, setCommitteeReport] = useState<CommitteeReport | null>(null);
 
@@ -79,11 +146,15 @@ export function useCreditSimulator() {
   const [snapshots, setSnapshots] = useState<DemandSnapshot[]>([]);
   const [compareSnapshotId, setCompareSnapshotId] = useState<string>('');
 
-  // Async loading & toast
+  // Async loading & Worker progress
   const [isOptimizingGemini, setIsOptimizingGemini] = useState(false);
   const [isGeneratingReport, setIsGeneratingReport] = useState(false);
   const [isExportingHwpx, setIsExportingHwpx] = useState(false);
+  const [isExportingRosterZip, setIsExportingRosterZip] = useState(false);
+  const [solverProgress, setSolverProgress] = useState<SolverProgressState | null>(null);
   const [toast, setToast] = useState<ToastNotice | null>(null);
+
+  const activeWorkerJobRef = useRef<SolverJobHandle | null>(null);
 
   const showToast = useCallback((type: ToastNotice['type'], message: string) => {
     setToast({ type, message });
@@ -95,6 +166,13 @@ export function useCreditSimulator() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  // Cleanup any in-flight worker on unmount
+  useEffect(() => {
+    return () => {
+      activeWorkerJobRef.current?.cancel();
+    };
+  }, []);
+
   // Load saved IndexedDB snapshots on mount
   useEffect(() => {
     void listSnapshots().then(setSnapshots);
@@ -105,96 +183,391 @@ export function useCreditSimulator() {
     saveStoredApiKey(key);
   }, []);
 
-  // Layer 1: Deterministic Demand Analysis (recalculates instantaneously on every slider/toggle change)
+  const pushUndoCheckpoint = useCallback(() => {
+    setUndoStack((prev) => [
+      ...prev.slice(-(MAX_HISTORY - 1)),
+      {
+        config,
+        subjects,
+        teacherCapacities,
+        teachers,
+        customScenarios,
+        activeScenarioKey,
+      },
+    ]);
+    setRedoStack([]);
+  }, [activeScenarioKey, config, customScenarios, subjects, teacherCapacities, teachers]);
+
+  const undo = useCallback(() => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setRedoStack((rPrev) => [
+        ...rPrev.slice(-(MAX_HISTORY - 1)),
+        {
+          config,
+          subjects,
+          teacherCapacities,
+          teachers,
+          customScenarios,
+          activeScenarioKey,
+        },
+      ]);
+      setConfig(last.config);
+      setSubjects(last.subjects);
+      setTeacherCapacities(last.teacherCapacities);
+      setTeachers(last.teachers);
+      setCustomScenarios(last.customScenarios);
+      setActiveScenarioKey(last.activeScenarioKey);
+      return prev.slice(0, -1);
+    });
+  }, [activeScenarioKey, config, customScenarios, subjects, teacherCapacities, teachers]);
+
+  const redo = useCallback(() => {
+    setRedoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev[prev.length - 1];
+      setUndoStack((uPrev) => [
+        ...uPrev.slice(-(MAX_HISTORY - 1)),
+        {
+          config,
+          subjects,
+          teacherCapacities,
+          teachers,
+          customScenarios,
+          activeScenarioKey,
+        },
+      ]);
+      setConfig(next.config);
+      setSubjects(next.subjects);
+      setTeacherCapacities(next.teacherCapacities);
+      setTeachers(next.teachers);
+      setCustomScenarios(next.customScenarios);
+      setActiveScenarioKey(next.activeScenarioKey);
+      return prev.slice(0, -1);
+    });
+  }, [activeScenarioKey, config, customScenarios, subjects, teacherCapacities, teachers]);
+
+  // Layer 1: Deterministic Demand Analysis (instantaneous)
   const analysis = useMemo(
     () => analyzeDemand(subjects, teacherCapacities, anonymizedStudents, config),
     [subjects, teacherCapacities, anonymizedStudents, config]
   );
 
-  // Offline baseline scenarios (recomputed when underlying data/config changes unless custom scenarios exist)
-  const offlineScenarios = useMemo(
-    () =>
-      solveAllScenariosOffline(
-        subjects,
-        teacherCapacities,
-        anonymizedStudents,
-        analysis,
-        config
+  // 현재 활성 시나리오에 핀 고정(locked)된 분반 수집
+  const lockedPlacements = useMemo<SectionPlacement[]>(() => {
+    const active = customScenarios?.[activeScenarioKey];
+    if (!active) return [];
+    return active.placements.filter((p) => p.locked);
+  }, [activeScenarioKey, customScenarios]);
+
+  // Initial baseline scenarios (computed once synchronously for instant first paint)
+  const [offlineScenarios, setOfflineScenarios] = useState<Record<ScenarioKey, BlockScenario>>(() =>
+    solveAllScenariosOffline(
+      initialSample.subjects,
+      initialSample.teacherCapacities,
+      initialSample.anonymizedStudents,
+      analyzeDemand(
+        initialSample.subjects,
+        initialSample.teacherCapacities,
+        initialSample.anonymizedStudents,
+        DEFAULT_SIMULATION_CONFIG
       ),
-    [subjects, teacherCapacities, anonymizedStudents, analysis, config]
+      DEFAULT_SIMULATION_CONFIG,
+      { teachers: initialSample.teachers, mode: 'fast' }
+    )
   );
 
-  // Active scenarios map: prefer custom/dragged/Gemini scenarios if present, else offline baseline
+  // Background Web Worker re-computation on structural input changes (zero main-thread jank!)
+  const isFirstMountRef = useRef(true);
+  useEffect(() => {
+    if (isFirstMountRef.current) {
+      isFirstMountRef.current = false;
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      activeWorkerJobRef.current?.cancel();
+      setSolverProgress({ percent: 5, stageLabel: '백그라운드 블록 재계산 중...', mode: 'fast' });
+
+      const job = runBlockSolverAsync({
+        subjects,
+        teacherCapacities,
+        teachers,
+        students: anonymizedStudents,
+        analysis,
+        config,
+        lockedPlacements: [],
+        mode: 'fast',
+        onProgress: (percent, stageLabel) => {
+          setSolverProgress({ percent, stageLabel, mode: 'fast' });
+        },
+      });
+      activeWorkerJobRef.current = job;
+
+      job.promise
+        .then((solved) => {
+          if (activeWorkerJobRef.current === job) {
+            setOfflineScenarios(solved);
+            setSolverProgress(null);
+            activeWorkerJobRef.current = null;
+          }
+        })
+        .catch((err) => {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          if (activeWorkerJobRef.current === job) {
+            setSolverProgress(null);
+            activeWorkerJobRef.current = null;
+          }
+        });
+    }, 90);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [subjects, teacherCapacities, teachers, anonymizedStudents, analysis, config]);
+
+  // Active scenarios map
   const scenarios = customScenarios ?? offlineScenarios;
   const activeScenario = scenarios[activeScenarioKey];
 
-  // Ensure committee report always has an up-to-date default draft
+  // 채택된 시나리오의 실제 분반·시수·교과 과부족 지표
+  const scenarioAnalysis = useMemo(
+    () => deriveScenarioAnalysis(analysis, activeScenario, subjects, teacherCapacities),
+    [analysis, activeScenario, subjects, teacherCapacities]
+  );
+
+  // Phase 4: 다학년 통합 시수 풀 · 2022 개정 192학점 검증 · 학생 공강/홈베이스 분포
+  const multiGradePool = useMemo(
+    () =>
+      analyzeMultiGradePool({
+        scenarioAnalysis,
+        teachers,
+        teacherWorkloads: activeScenario.verification.teacherWorkloads,
+        otherGradeWorkloads: config.otherGradeWorkloads,
+      }),
+    [activeScenario.verification.teacherWorkloads, config.otherGradeWorkloads, scenarioAnalysis, teachers]
+  );
+
+  const graduationAudit = useMemo(
+    () =>
+      validateStudentGraduationCredits({
+        students: anonymizedStudents,
+        subjects,
+        baseline: config.graduationBaseline ?? DEFAULT_GRADUATION_BASELINE,
+      }),
+    [anonymizedStudents, config.graduationBaseline, subjects]
+  );
+
+  const freeBlockReport = useMemo(
+    () =>
+      analyzeFreeBlockDistribution({
+        scenario: activeScenario,
+        blockCount: config.blockCount,
+        homebaseCapacity: config.homebaseCapacity ?? 90,
+      }),
+    [activeScenario, config.blockCount, config.homebaseCapacity]
+  );
+
   const effectiveReport = useMemo<CommitteeReport>(() => {
     if (committeeReport) return committeeReport;
-    return buildOfflineCommitteeReport(analysis, activeScenario, config);
-  }, [committeeReport, analysis, activeScenario, config]);
+    return buildOfflineCommitteeReport(
+      analysis,
+      activeScenario,
+      config,
+      subjects,
+      teacherCapacities
+    );
+  }, [committeeReport, analysis, activeScenario, config, subjects, teacherCapacities]);
 
-  // Clear custom scenarios whenever core structural inputs change so sliders stay 100% live
-  const updateConfig = useCallback((patch: Partial<SimulationConfig>) => {
-    setConfig((prev) => ({ ...prev, ...patch }));
-    if (
-      patch.maxClassSize !== undefined ||
-      patch.smallClassThreshold !== undefined ||
-      patch.blockCount !== undefined
-    ) {
+  const updateConfig = useCallback(
+    (patch: Partial<SimulationConfig>) => {
+      const isStructural =
+        patch.maxClassSize !== undefined ||
+        patch.smallClassThreshold !== undefined ||
+        patch.blockCount !== undefined ||
+        patch.blockAllowedCredits !== undefined ||
+        patch.roomCapacities !== undefined;
+
+      if (isStructural) {
+        pushUndoCheckpoint();
+        setCustomScenarios(null);
+      }
+      setConfig((prev) => ({ ...prev, ...patch }));
+    },
+    [pushUndoCheckpoint]
+  );
+
+  const updateBlockAllowedCredits = useCallback(
+    (blockIndex: number, credits: number[]) => {
+      pushUndoCheckpoint();
+      setConfig((prev) => {
+        const nextMap = { ...(prev.blockAllowedCredits ?? {}) };
+        if (credits.length === 0) {
+          delete nextMap[blockIndex];
+        } else {
+          nextMap[blockIndex] = [...credits].sort((a, b) => a - b);
+        }
+        return { ...prev, blockAllowedCredits: nextMap };
+      });
       setCustomScenarios(null);
-    }
-  }, []);
+    },
+    [pushUndoCheckpoint]
+  );
 
-  const adjustSubjectSections = useCallback((subjectId: string, delta: number) => {
-    setSubjects((prev) =>
-      prev.map((s) => {
-        if (s.id !== subjectId) return s;
-        const summary = analysis.subjectSummaries.find((x) => x.subject.id === subjectId);
-        const currentEff = summary?.effectiveSections ?? 1;
-        const nextVal = Math.max(0, Math.min(12, currentEff + delta));
+  const updateRoomCapacity = useCallback(
+    (roomType: string, count: number) => {
+      pushUndoCheckpoint();
+      const safeCount = Math.max(1, Math.min(40, Math.round(count)));
+      setConfig((prev) => {
+        const base = prev.roomCapacities ?? DEFAULT_ROOM_CAPACITIES;
+        const exists = base.some((r) => r.roomType === roomType);
+        const next: RoomCapacity[] = exists
+          ? base.map((r) => (r.roomType === roomType ? { ...r, count: safeCount } : r))
+          : [...base, { roomType, count: safeCount }];
+        return { ...prev, roomCapacities: next };
+      });
+      setCustomScenarios(null);
+    },
+    [pushUndoCheckpoint]
+  );
+
+  // Phase 4 Updaters: 다학년 시수, 192학점 기준, 홈베이스 수용량, HWPX 양식
+  const updateOtherGradeWorkload = useCallback(
+    (department: string, patch: Partial<Omit<OtherGradeWorkload, 'department'>>) => {
+      setConfig((prev) => {
+        const base =
+          prev.otherGradeWorkloads && prev.otherGradeWorkloads.length > 0
+            ? prev.otherGradeWorkloads
+            : buildDefaultOtherGradeWorkloads(scenarioAnalysis);
+        const exists = base.some((o) => o.department === department);
+        const next = exists
+          ? base.map((o) => (o.department === department ? { ...o, ...patch } : o))
+          : [
+              ...base,
+              {
+                department,
+                grade1CommonHours: patch.grade1CommonHours ?? 0,
+                otherElectiveHours: patch.otherElectiveHours ?? 0,
+                schoolTotalTeachers: patch.schoolTotalTeachers,
+              },
+            ];
+        return { ...prev, otherGradeWorkloads: next };
+      });
+    },
+    [scenarioAnalysis]
+  );
+
+  const updateGraduationBaseline = useCallback(
+    (patch: Partial<GraduationCreditBaseline>) => {
+      setConfig((prev) => {
+        const base = prev.graduationBaseline ?? DEFAULT_GRADUATION_BASELINE;
         return {
-          ...s,
-          isJointCurriculum: false,
-          overrideSections: nextVal,
+          ...prev,
+          graduationBaseline: {
+            ...base,
+            ...patch,
+            completedByGroup: patch.completedByGroup
+              ? { ...base.completedByGroup, ...patch.completedByGroup }
+              : base.completedByGroup,
+          },
         };
-      })
-    );
-    setCustomScenarios(null);
-  }, [analysis.subjectSummaries]);
+      });
+    },
+    []
+  );
 
-  const resetSubjectOverride = useCallback((subjectId: string) => {
-    setSubjects((prev) =>
-      prev.map((s) =>
-        s.id === subjectId ? { ...s, overrideSections: null, isJointCurriculum: false } : s
-      )
-    );
-    setCustomScenarios(null);
+  const updateHomebaseCapacity = useCallback((capacity: number) => {
+    setConfig((prev) => ({
+      ...prev,
+      homebaseCapacity: Math.max(10, Math.min(400, Math.round(capacity))),
+    }));
   }, []);
 
-  const toggleJointCurriculum = useCallback((subjectId: string) => {
-    setSubjects((prev) =>
-      prev.map((s) =>
-        s.id === subjectId
-          ? {
-              ...s,
-              isJointCurriculum: !s.isJointCurriculum,
-              overrideSections: !s.isJointCurriculum ? null : s.overrideSections,
-            }
-          : s
-      )
-    );
-    setCustomScenarios(null);
+  const updateHwpxTemplateMode = useCallback((mode: HwpxTemplateMode) => {
+    setConfig((prev) => ({ ...prev, hwpxTemplateMode: mode }));
   }, []);
 
-  const updateSubjectCredits = useCallback((subjectId: string, credits: number) => {
-    setSubjects((prev) =>
-      prev.map((s) => (s.id === subjectId ? { ...s, credits: Math.max(1, Math.min(8, credits)) } : s))
-    );
-  }, []);
+  const adjustSubjectSections = useCallback(
+    (subjectId: string, delta: number) => {
+      pushUndoCheckpoint();
+      setSubjects((prev) =>
+        prev.map((s) => {
+          if (s.id !== subjectId) return s;
+          const summary = analysis.subjectSummaries.find((x) => x.subject.id === subjectId);
+          const currentEff = summary?.effectiveSections ?? 1;
+          const nextVal = Math.max(0, Math.min(12, currentEff + delta));
+          return {
+            ...s,
+            isJointCurriculum: false,
+            overrideSections: nextVal,
+          };
+        })
+      );
+      setCustomScenarios(null);
+    },
+    [analysis.subjectSummaries, pushUndoCheckpoint]
+  );
+
+  const resetSubjectOverride = useCallback(
+    (subjectId: string) => {
+      pushUndoCheckpoint();
+      setSubjects((prev) =>
+        prev.map((s) =>
+          s.id === subjectId ? { ...s, overrideSections: null, isJointCurriculum: false } : s
+        )
+      );
+      setCustomScenarios(null);
+    },
+    [pushUndoCheckpoint]
+  );
+
+  const toggleJointCurriculum = useCallback(
+    (subjectId: string) => {
+      pushUndoCheckpoint();
+      setSubjects((prev) =>
+        prev.map((s) =>
+          s.id === subjectId
+            ? {
+                ...s,
+                isJointCurriculum: !s.isJointCurriculum,
+                overrideSections: !s.isJointCurriculum ? null : s.overrideSections,
+              }
+            : s
+        )
+      );
+      setCustomScenarios(null);
+    },
+    [pushUndoCheckpoint]
+  );
+
+  const updateSubjectCredits = useCallback(
+    (subjectId: string, credits: number) => {
+      pushUndoCheckpoint();
+      setSubjects((prev) =>
+        prev.map((s) =>
+          s.id === subjectId ? { ...s, credits: Math.max(1, Math.min(8, credits)) } : s
+        )
+      );
+      setCustomScenarios(null);
+    },
+    [pushUndoCheckpoint]
+  );
+
+  const updateSubjectRoomType = useCallback(
+    (subjectId: string, requiredRoomType: string) => {
+      pushUndoCheckpoint();
+      setSubjects((prev) =>
+        prev.map((s) => (s.id === subjectId ? { ...s, requiredRoomType } : s))
+      );
+      setCustomScenarios(null);
+    },
+    [pushUndoCheckpoint]
+  );
 
   const updateTeacherCapacity = useCallback(
     (department: string, patch: Partial<TeacherCapacity>) => {
+      pushUndoCheckpoint();
       setTeacherCapacities((prev) => {
         const exists = prev.some((t) => t.department === department);
         if (!exists) {
@@ -212,10 +585,103 @@ export function useCreditSimulator() {
       });
       setCustomScenarios(null);
     },
-    []
+    [pushUndoCheckpoint]
   );
 
-  // Drag-and-drop / keyboard block move with immediate 100% deterministic re-verification
+  // --- 개별 교사(TeacherProfile) CRUD ---
+  const addTeacherProfile = useCallback(
+    (profile: Omit<TeacherProfile, 'id'>) => {
+      pushUndoCheckpoint();
+      setTeachers((prev) => {
+        const maxNum = prev.reduce((m, t) => {
+          const n = Number(t.id.replace(/\D/g, '')) || 0;
+          return Math.max(m, n);
+        }, 0);
+        const nextList: TeacherProfile[] = [
+          ...prev,
+          { ...profile, id: `T${String(maxNum + 1).padStart(2, '0')}` },
+        ];
+        setTeacherCapacities((caps) => syncDepartmentCapacitiesFromTeachers(nextList, caps));
+        return nextList;
+      });
+      setCustomScenarios(null);
+      showToast('success', `교사 "${profile.name}" 프로필을 추가했습니다.`);
+    },
+    [pushUndoCheckpoint, showToast]
+  );
+
+  const updateTeacherProfile = useCallback(
+    (teacherId: string, patch: Partial<Omit<TeacherProfile, 'id'>>) => {
+      pushUndoCheckpoint();
+      setTeachers((prev) => {
+        const nextList = prev.map((t) => (t.id === teacherId ? { ...t, ...patch } : t));
+        setTeacherCapacities((caps) => syncDepartmentCapacitiesFromTeachers(nextList, caps));
+        return nextList;
+      });
+      setCustomScenarios(null);
+    },
+    [pushUndoCheckpoint]
+  );
+
+  const removeTeacherProfile = useCallback(
+    (teacherId: string) => {
+      pushUndoCheckpoint();
+      setTeachers((prev) => {
+        const nextList = prev.filter((t) => t.id !== teacherId);
+        setTeacherCapacities((caps) => syncDepartmentCapacitiesFromTeachers(nextList, caps));
+        return nextList;
+      });
+      setCustomScenarios(null);
+      showToast('info', '개별 교사 프로필을 삭제했습니다.');
+    },
+    [pushUndoCheckpoint, showToast]
+  );
+
+  // Helper: re-verify placements in active scenario
+  const commitActiveScenarioPlacements = useCallback(
+    (updatedPlacements: SectionPlacement[], source: BlockScenario['source'] = 'manual') => {
+      const baseMap = customScenarios ?? offlineScenarios;
+      const targetScenario = baseMap[activeScenarioKey];
+      const jointSet = new Set(targetScenario.jointSubjects.map((j) => j.subjectId));
+
+      const newVerification = verifyBlockSchedule({
+        subjects,
+        teacherCapacities,
+        teachers,
+        students: anonymizedStudents,
+        placements: updatedPlacements,
+        blockCount: config.blockCount,
+        maxClassSize: config.maxClassSize,
+        jointSubjectIds: jointSet,
+        blockAllowedCredits: config.blockAllowedCredits,
+        roomCapacities: config.roomCapacities,
+      });
+
+      setCustomScenarios({
+        ...baseMap,
+        [activeScenarioKey]: {
+          ...targetScenario,
+          placements: updatedPlacements,
+          source,
+          verification: newVerification,
+        },
+      });
+    },
+    [
+      activeScenarioKey,
+      anonymizedStudents,
+      config.blockAllowedCredits,
+      config.blockCount,
+      config.maxClassSize,
+      config.roomCapacities,
+      customScenarios,
+      offlineScenarios,
+      subjects,
+      teacherCapacities,
+      teachers,
+    ]
+  );
+
   const moveSectionToBlock = useCallback(
     (sectionId: string, targetBlockIndex: number) => {
       const clampedBlock = Math.max(0, Math.min(config.blockCount - 1, targetBlockIndex));
@@ -224,84 +690,166 @@ export function useCreditSimulator() {
       const existing = targetScenario.placements.find((p) => p.sectionId === sectionId);
       if (!existing || existing.blockIndex === clampedBlock) return;
 
+      pushUndoCheckpoint();
       const updatedPlacements = targetScenario.placements.map((p) =>
         p.sectionId === sectionId ? { ...p, blockIndex: clampedBlock } : p
       );
-
-      const jointSet = new Set(targetScenario.jointSubjects.map((j) => j.subjectId));
-      const newVerification = verifyBlockSchedule({
-        subjects,
-        teacherCapacities,
-        students: anonymizedStudents,
-        placements: updatedPlacements,
-        blockCount: config.blockCount,
-        maxClassSize: config.maxClassSize,
-        jointSubjectIds: jointSet,
-      });
-
-      setCustomScenarios({
-        ...baseMap,
-        [activeScenarioKey]: {
-          ...targetScenario,
-          placements: updatedPlacements,
-          source: 'manual',
-          verification: newVerification,
-        },
-      });
+      commitActiveScenarioPlacements(updatedPlacements, 'manual');
     },
     [
       activeScenarioKey,
-      anonymizedStudents,
+      commitActiveScenarioPlacements,
       config.blockCount,
-      config.maxClassSize,
       customScenarios,
       offlineScenarios,
-      subjects,
-      teacherCapacities,
+      pushUndoCheckpoint,
     ]
   );
 
-  // Re-run offline solver explicitly
-  const runOfflineSolver = useCallback(() => {
-    const fresh = solveAllScenariosOffline(
+  const toggleSectionLock = useCallback(
+    (sectionId: string) => {
+      const baseMap = customScenarios ?? offlineScenarios;
+      const targetScenario = baseMap[activeScenarioKey];
+      const existing = targetScenario.placements.find((p) => p.sectionId === sectionId);
+      if (!existing) return;
+
+      pushUndoCheckpoint();
+      const updatedPlacements = targetScenario.placements.map((p) =>
+        p.sectionId === sectionId ? { ...p, locked: !p.locked } : p
+      );
+      commitActiveScenarioPlacements(updatedPlacements, targetScenario.source);
+    },
+    [
+      activeScenarioKey,
+      commitActiveScenarioPlacements,
+      customScenarios,
+      offlineScenarios,
+      pushUndoCheckpoint,
+    ]
+  );
+
+  const assignSectionTeacher = useCallback(
+    (sectionId: string, teacherId: string | undefined) => {
+      const baseMap = customScenarios ?? offlineScenarios;
+      const targetScenario = baseMap[activeScenarioKey];
+      pushUndoCheckpoint();
+      const updatedPlacements = targetScenario.placements.map((p) =>
+        p.sectionId === sectionId ? { ...p, assignedTeacherId: teacherId || undefined } : p
+      );
+      commitActiveScenarioPlacements(updatedPlacements, 'manual');
+    },
+    [
+      activeScenarioKey,
+      commitActiveScenarioPlacements,
+      customScenarios,
+      offlineScenarios,
+      pushUndoCheckpoint,
+    ]
+  );
+
+  const cancelOfflineSolver = useCallback(() => {
+    activeWorkerJobRef.current?.cancel();
+    activeWorkerJobRef.current = null;
+    setSolverProgress(null);
+    showToast('info', '백그라운드 메타휴리스틱 솔버 실행을 중단했습니다.');
+  }, [showToast]);
+
+  // Explicit Web Worker Deep Metaheuristic Solver (Simulated Annealing + Tabu + Global Rebalancing)
+  const runOfflineSolver = useCallback(
+    (mode: OfflineSolverMode = 'deep') => {
+      pushUndoCheckpoint();
+      activeWorkerJobRef.current?.cancel();
+
+      setSolverProgress({
+        percent: 5,
+        stageLabel:
+          mode === 'deep'
+            ? 'Web Worker SA+Tabu 심층 메타휴리스틱 시작...'
+            : '오프라인 제약 솔버 시작...',
+        mode,
+      });
+
+      const job = runBlockSolverAsync({
+        subjects,
+        teacherCapacities,
+        teachers,
+        students: anonymizedStudents,
+        analysis,
+        config,
+        lockedPlacements,
+        mode,
+        onProgress: (percent, stageLabel) => {
+          setSolverProgress({ percent, stageLabel, mode });
+        },
+      });
+      activeWorkerJobRef.current = job;
+
+      job.promise
+        .then((fresh) => {
+          if (activeWorkerJobRef.current !== job) return;
+          activeWorkerJobRef.current = null;
+          setSolverProgress(null);
+          setCustomScenarios(fresh);
+          setPythonLog('');
+          const lockMsg =
+            lockedPlacements.length > 0 ? ` (핀 고정 ${lockedPlacements.length}반 유지)` : '';
+          setOptimizationSummary(
+            `SA+Tabu 메타휴리스틱 완료${lockMsg} — A 충돌 ${fresh.current.verification.conflictStudents}명(σ=${fresh.current.verification.loadStdDev}) / B 충돌 ${fresh.expand.verification.conflictStudents}명 / C 충돌 ${fresh.joint.verification.conflictStudents}명`
+          );
+          showToast(
+            'success',
+            `Web Worker SA+Tabu 심층 메타휴리스틱 최적화 완료!${lockMsg}`
+          );
+        })
+        .catch((err) => {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          if (activeWorkerJobRef.current === job) {
+            activeWorkerJobRef.current = null;
+            setSolverProgress(null);
+            showToast(
+              'error',
+              err instanceof Error ? err.message : '메타휴리스틱 솔버 실행에 실패했습니다.'
+            );
+          }
+        });
+    },
+    [
+      analysis,
+      anonymizedStudents,
+      config,
+      lockedPlacements,
+      pushUndoCheckpoint,
+      showToast,
       subjects,
       teacherCapacities,
-      anonymizedStudents,
-      analysis,
-      config
-    );
-    setCustomScenarios(fresh);
-    setPythonLog('');
-    setOptimizationSummary(
-      `오프라인 솔버 재실행 완료 — 시나리오 A 충돌 ${fresh.current.verification.conflictStudents}명 / B 충돌 ${fresh.expand.verification.conflictStudents}명 / C 충돌 ${fresh.joint.verification.conflictStudents}명`
-    );
-    showToast('success', '오프라인 그래프 채색·스왑 솔버로 3종 시나리오를 갱신했습니다.');
-  }, [analysis, anonymizedStudents, config, showToast, subjects, teacherCapacities]);
+      teachers,
+    ]
+  );
 
-  // Run Gemini Stage 1 (Python code_execution)
+  // Run Gemini Stage 1
   const runGeminiOptimization = useCallback(async () => {
     if (!apiKey.trim()) {
       showToast('error', '우측 상단 [API 키 설정]에서 Google AI Studio 키를 먼저 등록해 주세요.');
       return;
     }
+    pushUndoCheckpoint();
     setIsOptimizingGemini(true);
     try {
       const result = await runGeminiBlockOptimization({
         apiKey,
         subjects,
         teacherCapacities,
+        teachers,
         anonymizedStudents,
         localStudentMap,
         analysis,
         config,
+        lockedPlacements,
       });
       setCustomScenarios(result.scenarios);
       setOptimizationSummary(result.optimizationSummary);
       setPythonLog(result.pythonExecutionLog);
-      showToast(
-        'success',
-        `Gemini 3.5 Flash-Lite Python 최적화 완료! 전 학생 이분매칭 검증을 마쳤습니다.`
-      );
+      showToast('success', `Gemini 3.5 Flash-Lite Python 최적화 및 Best-of-Both 검증 완료!`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gemini 최적화 요청에 실패했습니다.';
       showToast('error', msg);
@@ -314,15 +862,24 @@ export function useCreditSimulator() {
     apiKey,
     config,
     localStudentMap,
+    lockedPlacements,
+    pushUndoCheckpoint,
     showToast,
     subjects,
     teacherCapacities,
+    teachers,
   ]);
 
-  // Run Gemini Stage 2 (Committee Report)
+  // Run Gemini Stage 2
   const generateCommitteeReportWithGemini = useCallback(async () => {
     if (!apiKey.trim()) {
-      const offlineDraft = buildOfflineCommitteeReport(analysis, activeScenario, config);
+      const offlineDraft = buildOfflineCommitteeReport(
+        analysis,
+        activeScenario,
+        config,
+        subjects,
+        teacherCapacities
+      );
       setCommitteeReport(offlineDraft);
       showToast('info', 'API 키가 없어 오프라인 기본 심의 소견·안내문 초안을 생성했습니다.');
       return;
@@ -333,6 +890,8 @@ export function useCreditSimulator() {
         apiKey,
         analysis,
         activeScenario,
+        subjects,
+        teacherCapacities,
         config,
         localStudentMap,
       });
@@ -344,18 +903,35 @@ export function useCreditSimulator() {
     } finally {
       setIsGeneratingReport(false);
     }
-  }, [activeScenario, analysis, apiKey, config, localStudentMap, showToast]);
+  }, [
+    activeScenario,
+    analysis,
+    apiKey,
+    config,
+    localStudentMap,
+    showToast,
+    subjects,
+    teacherCapacities,
+  ]);
 
   const regenerateOfflineReport = useCallback(() => {
-    const offlineDraft = buildOfflineCommitteeReport(analysis, activeScenario, config);
+    const offlineDraft = buildOfflineCommitteeReport(
+      analysis,
+      activeScenario,
+      config,
+      subjects,
+      teacherCapacities
+    );
     setCommitteeReport(offlineDraft);
-    showToast('success', '현재 시뮬레이션 수치를 반영해 기본 심의 소견·안내문을 갱신했습니다.');
-  }, [activeScenario, analysis, config, showToast]);
+    showToast('success', '채택 시나리오 수치를 반영해 기본 심의 소견·안내문을 갱신했습니다.');
+  }, [activeScenario, analysis, config, showToast, subjects, teacherCapacities]);
 
   const updateReportField = useCallback(
     <K extends keyof CommitteeReport>(field: K, value: CommitteeReport[K]) => {
       setCommitteeReport((prev) => {
-        const base = prev ?? buildOfflineCommitteeReport(analysis, activeScenario, config);
+        const base =
+          prev ??
+          buildOfflineCommitteeReport(analysis, activeScenario, config, subjects, teacherCapacities);
         return {
           ...base,
           [field]: value,
@@ -363,61 +939,207 @@ export function useCreditSimulator() {
         };
       });
     },
-    [activeScenario, analysis, config]
+    [activeScenario, analysis, config, subjects, teacherCapacities]
   );
 
   // CSV Imports
   const importDemandCsv = useCallback(
-    (csvText: string, filename: string) => {
-      const result = parseDemandSurveyCsv(csvText);
+    (csvText: string, filename: string, customMapping?: CsvColumnMapping, encoding?: string) => {
+      const result = parseDemandSurveyCsv(csvText, undefined, customMapping);
       if (result.anonymizedStudents.length === 0) {
         showToast('error', '유효한 학생 선택과목 행을 찾지 못했습니다. CSV 형식을 확인해 주세요.');
         return;
       }
+      const nextTeachers = buildDefaultTeachersForSubjects(result.subjects, teacherCapacities);
       setSubjects(result.subjects);
+      setTeachers(nextTeachers);
+      setTeacherCapacities((caps) => syncDepartmentCapacitiesFromTeachers(nextTeachers, caps));
       setAnonymizedStudents(result.anonymizedStudents);
       setLocalStudentMap(result.localStudentMap);
+      setIsAnonymousSnapshotLoaded(false);
       setCustomScenarios(null);
       setCommitteeReport(null);
-      setDataSourceLabel(`${filename} (${result.anonymizedStudents.length}명 · 익명화 완료)`);
+      setUndoStack([]);
+      setRedoStack([]);
+      const encTag = encoding ? ` · ${encoding.toUpperCase()}` : '';
+      setDataSourceLabel(`${filename} (${result.anonymizedStudents.length}명${encTag} · 익명화)`);
+
+      const aliasInfo =
+        result.normalizedAliases.length > 0
+          ? ` (과목명 표기 ${result.normalizedAliases.length}건 자동 통합)`
+          : '';
       showToast(
         'success',
-        `수요조사 ${result.anonymizedStudents.length}명 로드 완료! 학번·성명은 로컬 메모리로 분리되었습니다.`
+        `수요조사 ${result.anonymizedStudents.length}명 로드 완료!${aliasInfo} 학번·성명은 로컬 메모리로 분리되었습니다.`
       );
     },
-    [showToast]
+    [showToast, teacherCapacities]
   );
 
   const importTeacherCsv = useCallback(
     (csvText: string, filename: string) => {
+      const firstLine = csvText.replace(/^\uFEFF/, '').split(/\r?\n/)[0] ?? '';
+      if (/교사명|담당과목|subjects/i.test(firstLine)) {
+        const profiles = parseTeacherProfilesCsv(csvText, subjects);
+        if (profiles.length === 0) {
+          showToast('error', '개별 교사 CSV에서 유효한 교사 행을 찾지 못했습니다.');
+          return;
+        }
+        setTeachers(profiles);
+        setTeacherCapacities((caps) => syncDepartmentCapacitiesFromTeachers(profiles, caps));
+        setCustomScenarios(null);
+        showToast('success', `개별 교사 매핑(${filename}, ${profiles.length}명)을 반영했습니다.`);
+        return;
+      }
+
       const parsed = parseTeacherCapacityCsv(csvText);
       if (parsed.length === 0) {
         showToast('error', '교원 시수표 CSV에서 유효한 교과 행을 찾지 못했습니다.');
         return;
       }
       setTeacherCapacities(parsed);
+      setTeachers(buildDefaultTeachersForSubjects(subjects, parsed));
       setCustomScenarios(null);
       showToast('success', `교원 시수표(${filename}, ${parsed.length}개 교과)를 반영했습니다.`);
     },
-    [showToast]
+    [showToast, subjects]
   );
 
   const loadSampleDataset = useCallback(
-    (studentCount = 300, seed = 20260302, label?: string) => {
-      const ds = generateRealisticSampleDataset(studentCount, seed);
+    (
+      studentCount = 300,
+      seed = 20260302,
+      label?: string,
+      curriculumVersion: CurriculumVersion = config.curriculumVersion ?? '2022'
+    ) => {
+      const ds = generateRealisticSampleDataset(studentCount, seed, curriculumVersion);
+      setConfig((prev) => ({ ...prev, curriculumVersion }));
       setSubjects(ds.subjects);
       setTeacherCapacities(ds.teacherCapacities);
+      setTeachers(ds.teachers);
       setAnonymizedStudents(ds.anonymizedStudents);
       setLocalStudentMap(ds.localStudentMap);
+      setIsAnonymousSnapshotLoaded(false);
       setCustomScenarios(null);
       setCommitteeReport(null);
-      setDataSourceLabel(label ?? `샘플 데이터 (${studentCount}명 × ${ds.subjects.length}과목 택3)`);
-      showToast('success', `${studentCount}명 고교학점제 모의 수요조사 데이터를 불러왔습니다.`);
+      setUndoStack([]);
+      setRedoStack([]);
+      setDataSourceLabel(
+        label ?? `${curriculumVersion} 개정 샘플 (${studentCount}명 × ${ds.subjects.length}과목 택3)`
+      );
+      showToast(
+        'success',
+        `${curriculumVersion} 개정 교육과정 ${studentCount}명 모의 수요조사 데이터를 불러왔습니다.`
+      );
+    },
+    [config.curriculumVersion, showToast]
+  );
+
+  // Zero-PII Project Collaboration Bundle (.creditplan.json) Export / Import
+  const exportProjectBundle = useCallback(() => {
+    try {
+      const built = exportZeroPiiProjectBundle({
+        dataSourceLabel,
+        config,
+        subjects,
+        teacherCapacities,
+        teachers,
+        anonymizedStudents,
+        localStudentMap,
+        scenarios,
+        activeScenarioKey,
+        committeeReport: effectiveReport,
+        snapshots,
+      });
+      triggerFileDownload(built.blob, built.filename);
+      showToast(
+        'success',
+        `Zero-PII 협업 프로젝트(${built.filename})를 저장했습니다. (학생 실명 0건 포함)`
+      );
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : '프로젝트 파일 내보내기 중 오류가 발생했습니다.'
+      );
+    }
+  }, [
+    activeScenarioKey,
+    anonymizedStudents,
+    config,
+    dataSourceLabel,
+    effectiveReport,
+    localStudentMap,
+    scenarios,
+    showToast,
+    snapshots,
+    subjects,
+    teacherCapacities,
+    teachers,
+  ]);
+
+  const importProjectBundle = useCallback(
+    (jsonText: string, filename: string) => {
+      try {
+        const { bundle, restoredConfig } = parseProjectBundleJson(jsonText);
+        const restoredTeachers =
+          bundle.teachers.length > 0
+            ? bundle.teachers
+            : buildDefaultTeachersForSubjects(bundle.subjects, bundle.teacherCapacities);
+
+        setConfig(restoredConfig);
+        setSubjects(bundle.subjects);
+        setTeacherCapacities(bundle.teacherCapacities);
+        setTeachers(restoredTeachers);
+        setAnonymizedStudents(bundle.anonymizedStudents);
+        // Zero-PII 협업 파일은 익명 데이터이므로 실명 맵 초기화
+        setLocalStudentMap(new Map());
+        setIsAnonymousSnapshotLoaded(true);
+        setActiveScenarioKey(bundle.activeScenarioKey);
+        setCommitteeReport(bundle.committeeReport ?? null);
+        setUndoStack([]);
+        setRedoStack([]);
+
+        if (bundle.savedScenarios) {
+          const buildVerified = (saved: NonNullable<typeof bundle.savedScenarios>[ScenarioKey]): BlockScenario => ({
+            ...saved,
+            verification: verifyBlockSchedule({
+              subjects: bundle.subjects,
+              teacherCapacities: bundle.teacherCapacities,
+              teachers: restoredTeachers,
+              students: bundle.anonymizedStudents,
+              placements: saved.placements,
+              blockCount: restoredConfig.blockCount,
+              maxClassSize: restoredConfig.maxClassSize,
+              jointSubjectIds: new Set(saved.jointSubjects.map((j) => j.subjectId)),
+              blockAllowedCredits: restoredConfig.blockAllowedCredits,
+              roomCapacities: restoredConfig.roomCapacities,
+            }),
+          });
+          setCustomScenarios({
+            current: buildVerified(bundle.savedScenarios.current),
+            expand: buildVerified(bundle.savedScenarios.expand),
+            joint: buildVerified(bundle.savedScenarios.joint),
+          });
+        } else {
+          setCustomScenarios(null);
+        }
+
+        setDataSourceLabel(`협업 프로젝트: ${filename} (${bundle.anonymizedStudents.length}명 · 익명)`);
+        showToast(
+          'success',
+          `협업 프로젝트(${filename})를 복원했습니다. 핀 고정·개별교사·시나리오가 그대로 적용되었습니다.`
+        );
+      } catch (err) {
+        showToast(
+          'error',
+          err instanceof Error ? err.message : '프로젝트 JSON 불러오기에 실패했습니다.'
+        );
+      }
     },
     [showToast]
   );
 
-  // IndexedDB Snapshots (1~3차 비교)
+  // IndexedDB Snapshots
   const saveCurrentSnapshot = useCallback(
     async (label: string) => {
       const trimmed = label.trim() || `${snapshots.length + 1}차 수요조사`;
@@ -428,6 +1150,7 @@ export function useCreditSimulator() {
         studentCount: anonymizedStudents.length,
         subjects,
         teacherCapacities,
+        teachers,
         anonymizedStudents,
         config,
       };
@@ -436,7 +1159,7 @@ export function useCreditSimulator() {
       setSnapshots(updated);
       showToast('success', `스냅샷 "${trimmed}"을(를) 브라우저 IndexedDB에 저장했습니다.`);
     },
-    [anonymizedStudents, config, showToast, snapshots.length, subjects, teacherCapacities]
+    [anonymizedStudents, config, showToast, snapshots.length, subjects, teacherCapacities, teachers]
   );
 
   const loadSnapshotById = useCallback(
@@ -445,12 +1168,27 @@ export function useCreditSimulator() {
       if (!snap) return;
       setSubjects(snap.subjects);
       setTeacherCapacities(snap.teacherCapacities);
+      setTeachers(
+        snap.teachers && snap.teachers.length > 0
+          ? snap.teachers
+          : buildDefaultTeachersForSubjects(snap.subjects, snap.teacherCapacities)
+      );
       setAnonymizedStudents(snap.anonymizedStudents);
-      setConfig(snap.config);
+      setLocalStudentMap(new Map());
+      setIsAnonymousSnapshotLoaded(true);
+      setConfig({
+        ...DEFAULT_SIMULATION_CONFIG,
+        ...snap.config,
+      });
       setCustomScenarios(null);
       setCommitteeReport(null);
-      setDataSourceLabel(`스냅샷: ${snap.label} (${snap.studentCount}명)`);
-      showToast('info', `스냅샷 "${snap.label}"을(를) 불러왔습니다.`);
+      setUndoStack([]);
+      setRedoStack([]);
+      setDataSourceLabel(`스냅샷: ${snap.label} (${snap.studentCount}명 · 익명 모드)`);
+      showToast(
+        'info',
+        `스냅샷 "${snap.label}"을(를) 불러왔습니다. (Zero-PII 원칙에 따라 실명 맵은 초기화됨)`
+      );
     },
     [showToast, snapshots]
   );
@@ -482,38 +1220,59 @@ export function useCreditSimulator() {
   }, [compareSnapshot]);
 
   // Exports
-  const exportHwpxReport = useCallback(async () => {
+  const exportHwpxReport = useCallback(async (overrideMode?: HwpxTemplateMode) => {
     setIsExportingHwpx(true);
     try {
+      const mode = overrideMode ?? config.hwpxTemplateMode ?? 'committee';
       const built = await buildCreditReportHwpx({
         analysis,
         scenario: activeScenario,
         subjects,
+        teacherCapacities,
         report: effectiveReport,
         config,
+        templateMode: mode,
+        multiGradePool,
+        graduationAudit,
+        freeBlockReport,
       });
       triggerFileDownload(built.blob, built.filename);
-      showToast('success', `교육과정위원회 보고서(${built.filename})를 내려받았습니다.`);
+      showToast(
+        'success',
+        `${mode === 'draft' ? '행안부 표준 기안문' : '교육과정위원회 보고서'}(${built.filename})를 내려받았습니다.`
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : '.hwpx 파일 생성 중 오류가 발생했습니다.';
       showToast('error', msg);
     } finally {
       setIsExportingHwpx(false);
     }
-  }, [activeScenario, analysis, config, effectiveReport, showToast, subjects]);
+  }, [
+    activeScenario,
+    analysis,
+    config,
+    effectiveReport,
+    freeBlockReport,
+    graduationAudit,
+    multiGradePool,
+    showToast,
+    subjects,
+    teacherCapacities,
+  ]);
 
   const exportBlockAssignmentCsv = useCallback(
     (includeRealIdentity = true) => {
+      const useReal = includeRealIdentity && localStudentMap.size > 0;
       const csvStr = buildStudentBlockAssignmentCsv({
         scenario: activeScenario,
         subjects,
         localStudentMap,
         blockCount: config.blockCount,
-        includeRealIdentity,
+        includeRealIdentity: useReal,
       });
       const blob = new Blob([csvStr], { type: 'text/csv;charset=utf-8' });
       const safeSchool = config.schoolName.replace(/[^\w가-힣-]/g, '') || 'CreditPlan';
-      const suffix = includeRealIdentity ? '실명재결합' : '익명코드';
+      const suffix = useReal ? '실명재결합' : '익명코드';
       const filename = `${safeSchool}_학생별_이동수업블록배정_${suffix}.csv`;
       triggerFileDownload(blob, filename);
       showToast('success', `학생별 이동수업 배정표(${filename})를 내려받았습니다.`);
@@ -521,17 +1280,108 @@ export function useCreditSimulator() {
     [activeScenario, config.blockCount, config.schoolName, localStudentMap, showToast, subjects]
   );
 
+  const exportTeacherTimetableCsv = useCallback(() => {
+    const csvStr = buildTeacherTimetableCsv({
+      scenario: activeScenario,
+      subjects,
+      teachers,
+      blockCount: config.blockCount,
+    });
+    const blob = new Blob([csvStr], { type: 'text/csv;charset=utf-8' });
+    const safeSchool = config.schoolName.replace(/[^\w가-힣-]/g, '') || 'CreditPlan';
+    const filename = `${safeSchool}_교사별_이동수업블록시간표.csv`;
+    triggerFileDownload(blob, filename);
+    showToast('success', `교사별 블록 시간표(${filename})를 내려받았습니다.`);
+  }, [activeScenario, config.blockCount, config.schoolName, showToast, subjects, teachers]);
+
+  const exportAttendanceRosterZip = useCallback(
+    async (includeRealIdentity = true) => {
+      setIsExportingRosterZip(true);
+      try {
+        const built = await buildAttendanceRosterZip({
+          scenario: activeScenario,
+          subjects,
+          teachers,
+          students: anonymizedStudents,
+          localStudentMap,
+          config,
+          includeRealIdentity,
+        });
+        triggerFileDownload(built.blob, built.filename);
+        showToast(
+          'success',
+          `이동수업 출석부·교사시간표 패키지(${built.sectionRosterCount}개 분반 출석부 포함)를 내려받았습니다.`
+        );
+      } catch (err) {
+        showToast(
+          'error',
+          err instanceof Error ? err.message : '출석부 ZIP 생성 중 오류가 발생했습니다.'
+        );
+      } finally {
+        setIsExportingRosterZip(false);
+      }
+    },
+    [activeScenario, anonymizedStudents, config, localStudentMap, showToast, subjects, teachers]
+  );
+
+  const exportComciganCsv = useCallback(() => {
+    const csvStr = buildComciganBlockCsv({
+      scenario: activeScenario,
+      subjects,
+      teachers,
+      config,
+    });
+    const blob = new Blob([csvStr], { type: 'text/csv;charset=utf-8' });
+    const safeSchool = config.schoolName.replace(/[^\w가-힣-]/g, '') || 'CreditPlan';
+    const filename = `${safeSchool}_컴시간알리미_이동수업블록군.csv`;
+    triggerFileDownload(blob, filename);
+    showToast('success', `컴시간알리미 연계용 블록군 CSV(${filename})를 내려받았습니다.`);
+  }, [activeScenario, config, showToast, subjects, teachers]);
+
+  const exportNeisUploadCsv = useCallback(
+    (includeRealIdentity = true) => {
+      const useReal = includeRealIdentity && localStudentMap.size > 0;
+      const csvStr = buildNeisElectiveUploadCsv({
+        scenario: activeScenario,
+        subjects,
+        teachers,
+        localStudentMap,
+        config,
+        includeRealIdentity: useReal,
+      });
+      const blob = new Blob([csvStr], { type: 'text/csv;charset=utf-8' });
+      const safeSchool = config.schoolName.replace(/[^\w가-힣-]/g, '') || 'CreditPlan';
+      const suffix = useReal ? '실명재결합' : '익명코드';
+      const filename = `${safeSchool}_나이스_이동수업반편성_${suffix}.csv`;
+      triggerFileDownload(blob, filename);
+      showToast('success', `나이스(NEIS) 이동수업 반편성 CSV(${filename})를 내려받았습니다.`);
+    },
+    [activeScenario, config, localStudentMap, showToast, subjects, teachers]
+  );
+
   return {
     config,
     updateConfig,
+    updateBlockAllowedCredits,
+    updateRoomCapacity,
+    updateOtherGradeWorkload,
+    updateGraduationBaseline,
+    updateHomebaseCapacity,
+    updateHwpxTemplateMode,
     subjects,
     teacherCapacities,
+    teachers,
     anonymizedStudents,
     localStudentMap,
+    isAnonymousSnapshotLoaded,
     dataSourceLabel,
     apiKey,
     setApiKey,
     analysis,
+    scenarioAnalysis,
+    multiGradePool,
+    graduationAudit,
+    freeBlockReport,
     scenarios,
     activeScenarioKey,
     setActiveScenarioKey,
@@ -544,18 +1394,32 @@ export function useCreditSimulator() {
     compareAnalysis,
     compareSnapshotId,
     setCompareSnapshotId,
+    canUndo: undoStack.length > 0,
+    canRedo: redoStack.length > 0,
+    undo,
+    redo,
     isOptimizingGemini,
     isGeneratingReport,
     isExportingHwpx,
+    isExportingRosterZip,
+    isSolvingOffline: solverProgress !== null,
+    solverProgress,
     toast,
     dismissToast: () => setToast(null),
     adjustSubjectSections,
     resetSubjectOverride,
     toggleJointCurriculum,
     updateSubjectCredits,
+    updateSubjectRoomType,
     updateTeacherCapacity,
+    addTeacherProfile,
+    updateTeacherProfile,
+    removeTeacherProfile,
     moveSectionToBlock,
+    toggleSectionLock,
+    assignSectionTeacher,
     runOfflineSolver,
+    cancelOfflineSolver,
     runGeminiOptimization,
     generateCommitteeReportWithGemini,
     regenerateOfflineReport,
@@ -563,10 +1427,16 @@ export function useCreditSimulator() {
     importDemandCsv,
     importTeacherCsv,
     loadSampleDataset,
+    exportProjectBundle,
+    importProjectBundle,
     saveCurrentSnapshot,
     loadSnapshotById,
     removeSnapshotById,
     exportHwpxReport,
     exportBlockAssignmentCsv,
+    exportTeacherTimetableCsv,
+    exportAttendanceRosterZip,
+    exportComciganCsv,
+    exportNeisUploadCsv,
   };
 }
