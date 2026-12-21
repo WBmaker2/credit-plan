@@ -404,7 +404,7 @@ export interface FreeBlockDistributionReport {
 
 export const DEFAULT_ROOM_CAPACITIES: RoomCapacity[] = [
   { roomType: '일반교실', count: 14 },
-  { roomType: '과학실험실', count: 3 },
+  { roomType: '과학실험실', count: 4 },
   { roomType: '컴퓨터실', count: 1 },
   { roomType: '어학실', count: 2 },
 ];

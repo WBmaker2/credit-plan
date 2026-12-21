@@ -78,6 +78,7 @@ export function computeScheduleObjectiveScore(
     jointSubjectIds: params.jointSubjectIds,
     blockAllowedCredits: params.blockAllowedCredits,
     roomCapacities: params.roomCapacities,
+    fastEval: true,
   });
 
   const overflow = report.overCapacitySections.reduce((s, o) => s + o.overflow, 0);
@@ -451,8 +452,8 @@ function optimizePlacementsOffline(params: SolveSingleParams): SectionPlacement[
 
   const isDeep = params.mode === 'deep';
   const restarts = isDeep
-    ? Math.min(5, Math.max(2, params.blockCount))
-    : Math.min(3, Math.max(1, params.blockCount));
+    ? Math.min(4, Math.max(2, params.blockCount))
+    : Math.min(2, Math.max(1, params.blockCount));
 
   for (let r = 0; r < restarts; r++) {
     let current = buildInitialPlacements(params, r);
@@ -472,7 +473,7 @@ function optimizePlacementsOffline(params: SolveSingleParams): SectionPlacement[
       return current;
     }
 
-    const maxPasses = isDeep ? 6 : 4;
+    const maxPasses = isDeep ? 5 : 2;
     for (let pass = 0; pass < maxPasses; pass++) {
       let improved = false;
       for (let i = 0; i < current.length; i++) {
@@ -501,7 +502,7 @@ function optimizePlacementsOffline(params: SolveSingleParams): SectionPlacement[
         currentEval.teacherViolations > 0 ||
         currentEval.creditRoomViolations > 0
       ) {
-        const maxSwapChecks = Math.min(current.length, isDeep ? 36 : 28);
+        const maxSwapChecks = Math.min(current.length, isDeep ? 24 : 14);
         for (let i = 0; i < maxSwapChecks; i++) {
           if (current[i].locked) continue;
           for (let j = i + 1; j < maxSwapChecks; j++) {
@@ -545,7 +546,7 @@ function optimizePlacementsOffline(params: SolveSingleParams): SectionPlacement[
       currentEval.teacherViolations > 0 ||
       currentEval.creditRoomViolations > 0
     ) {
-      const saIterations = isDeep ? 180 : 45;
+      const saIterations = isDeep ? 140 : 20;
       current = runSimulatedAnnealingTabu(current, params, 202607 + r * 997, saIterations);
       currentEval = computeScheduleObjectiveScore(current, params);
       if (currentEval.score < globalBestScore) {

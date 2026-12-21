@@ -29,6 +29,8 @@ export interface VerifyOptions {
   jointSubjectIds?: Set<string>;
   blockAllowedCredits?: Record<number, number[]>;
   roomCapacities?: RoomCapacity[];
+  /** 솔버 내부 후보 평가용 고속 모드 (전역 재분배 생략, 최종 검증에서는 항상 전체 재분배 실행) */
+  fastEval?: boolean;
 }
 
 /**
@@ -321,6 +323,7 @@ export function verifyBlockSchedule(options: VerifyOptions): ConflictReport {
     jointSubjectIds,
     blockAllowedCredits,
     roomCapacities,
+    fastEval = false,
   } = options;
 
   const subjectMap = new Map(subjects.map((s) => [s.id, s]));
@@ -402,13 +405,15 @@ export function verifyBlockSchedule(options: VerifyOptions): ConflictReport {
         (subjectDistinctBlocks.get(b)?.length ?? 0)
     );
 
-    let blockAssignments = findBalancedAssignment(
-      orderedSubjects,
-      sectionsBySubjectBlock,
-      sectionLoads,
-      maxClassSize,
-      blockCount
-    );
+    let blockAssignments = fastEval
+      ? null
+      : findBalancedAssignment(
+          orderedSubjects,
+          sectionsBySubjectBlock,
+          sectionLoads,
+          maxClassSize,
+          blockCount
+        );
 
     if (!blockAssignments) {
       blockAssignments = {};
@@ -445,7 +450,7 @@ export function verifyBlockSchedule(options: VerifyOptions): ConflictReport {
     return over * over * 10000 + load * load;
   };
 
-  for (let pass = 0; pass < 4; pass++) {
+  for (let pass = 0; pass < (fastEval ? 0 : 4); pass++) {
     let improved = false;
 
     for (const item of feasibleSorted) {
