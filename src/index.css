@@ -76,4 +76,38 @@ dialog::backdrop {
   .print-page-break {
     break-before: page;
   }
+
+  /* Student 4-up A4 timetable cards print isolation */
+  body.printing-student-cards main {
+    display: none !important;
+  }
+  body.printing-student-cards .student-cards-overlay {
+    position: static !important;
+    background: transparent !important;
+    padding: 0 !important;
+    display: block !important;
+  }
+  body.printing-student-cards .student-cards-shell {
+    max-height: none !important;
+    max-width: none !important;
+    border: none !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+  body.printing-student-cards #student-cards-print-area {
+    overflow: visible !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+  }
+  body.printing-student-cards .student-cards-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 10px !important;
+  }
+  body.printing-student-cards .student-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    border: 1px dashed #64748b !important;
+    box-shadow: none !important;
+  }
 }

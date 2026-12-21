@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Check,
   CheckCircle2,
   Copy,
   Cpu,
@@ -10,10 +11,12 @@ import {
   Eye,
   EyeOff,
   GripVertical,
+  History,
   Layers,
   Lightbulb,
   Pin,
   PinOff,
+  RotateCcw,
   Sparkles,
   Terminal,
   UserCheck,
@@ -24,6 +27,7 @@ import type {
   LocalStudentMap,
   ScenarioKey,
   SimulationConfig,
+  StudentChoiceChangeLog,
   SubjectMeta,
   TeacherProfile,
 } from '../../types/creditPlan';
@@ -39,12 +43,20 @@ interface BlockDragBoardTabProps {
   anonymizedStudents: AnonymizedStudent[];
   config: SimulationConfig;
   localStudentMap: LocalStudentMap;
+  choiceChangeLogs: StudentChoiceChangeLog[];
   optimizationSummary: string;
   pythonLog: string;
   onMoveSectionToBlock: (sectionId: string, targetBlockIndex: number) => void;
   onToggleSectionLock: (sectionId: string) => void;
   onAssignSectionTeacher: (sectionId: string, teacherId: string | undefined) => void;
   onUpdateBlockAllowedCredits: (blockIndex: number, credits: number[]) => void;
+  onApplyConflictSwap: (
+    anonId: string,
+    dropSubjectId: string,
+    addSubjectId: string,
+    note: string
+  ) => void;
+  onRevertChoiceChange: (logId: string) => void;
 }
 
 const DEPT_COLORS: Record<string, string> = {
@@ -66,12 +78,15 @@ export const BlockDragBoardTab: React.FC<BlockDragBoardTabProps> = ({
   anonymizedStudents,
   config,
   localStudentMap,
+  choiceChangeLogs,
   optimizationSummary,
   pythonLog,
   onMoveSectionToBlock,
   onToggleSectionLock,
   onAssignSectionTeacher,
   onUpdateBlockAllowedCredits,
+  onApplyConflictSwap,
+  onRevertChoiceChange,
 }) => {
   const activeScenario = scenarios[activeScenarioKey];
   const [draggingSectionId, setDraggingSectionId] = useState<string | null>(null);
@@ -154,7 +169,9 @@ export const BlockDragBoardTab: React.FC<BlockDragBoardTabProps> = ({
   const scenarioKeys: ScenarioKey[] = ['current', 'expand', 'joint'];
   const ver = activeScenario.verification;
   const totalTeacherViolations =
-    ver.teacherViolations.length + ver.individualTeacherViolations.length;
+    ver.teacherViolations.length +
+    ver.individualTeacherViolations.length +
+    ver.teacherUnavailableViolations.length;
   const totalRoomCreditViolations =
     ver.roomViolations.length + ver.creditBlockViolations.length;
 
@@ -188,7 +205,8 @@ export const BlockDragBoardTab: React.FC<BlockDragBoardTabProps> = ({
           const zeroConflict = sc.verification.conflictStudents === 0;
           const tViol =
             sc.verification.teacherViolations.length +
-            sc.verification.individualTeacherViolations.length;
+            sc.verification.individualTeacherViolations.length +
+            sc.verification.teacherUnavailableViolations.length;
           const rcViol =
             sc.verification.roomViolations.length +
             sc.verification.creditBlockViolations.length;
@@ -338,11 +356,15 @@ export const BlockDragBoardTab: React.FC<BlockDragBoardTabProps> = ({
             const indViolations = ver.individualTeacherViolations.filter(
               (v) => v.blockIndex === blockIdx
             );
+            const unavailViolations = ver.teacherUnavailableViolations.filter(
+              (v) => v.blockIndex === blockIdx
+            );
             const roomViols = ver.roomViolations.filter((v) => v.blockIndex === blockIdx);
             const creditViols = ver.creditBlockViolations.filter((v) => v.blockIndex === blockIdx);
             const hasBlockWarning =
               deptViolations.length > 0 ||
               indViolations.length > 0 ||
+              unavailViolations.length > 0 ||
               roomViols.length > 0 ||
               creditViols.length > 0;
 
@@ -428,6 +450,11 @@ export const BlockDragBoardTab: React.FC<BlockDragBoardTabProps> = ({
                     {indViolations.map((v) => (
                       <div key={`ind-${v.teacherId}`} className="font-semibold">
                         ⚠ {v.teacherName}({v.department}) 동시수업 {v.concurrentSections}반 충돌
+                      </div>
+                    ))}
+                    {unavailViolations.map((v) => (
+                      <div key={`unavail-${v.teacherId}-${v.sectionId}`} className="font-semibold">
+                        ⚠ {v.teacherName}({v.department}) 불가 블록 배정 ({v.sectionId})
                       </div>
                     ))}
                     {deptViolations.map((v) => (
@@ -790,6 +817,22 @@ export const BlockDragBoardTab: React.FC<BlockDragBoardTabProps> = ({
                                 ? `여석 ${sug.remainingSeats}명`
                                 : '정원 초과 주의'}
                             </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onApplyConflictSwap(
+                                  selectedAdvice.studentAnonId,
+                                  sug.dropSubjectId,
+                                  sug.addSubjectId,
+                                  sug.counselingNote
+                                );
+                                setSelectedConflictAnonId(null);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                            >
+                              <Check className="h-3 w-3" />
+                              즉시 반영
+                            </button>
                           </div>
                         </li>
                       ))}
@@ -847,6 +890,44 @@ export const BlockDragBoardTab: React.FC<BlockDragBoardTabProps> = ({
                 탭 1 [개별 교사 매핑]에서 다음 분반의 담당 가능 교사를 지정해 주세요:{' '}
                 <code className="text-rose-700">{ver.unassignedTeacherSections.join(', ')}</code>
               </p>
+            </div>
+          )}
+
+          {choiceChangeLogs.length > 0 && (
+            <div className="border-t border-slate-100 pt-3 space-y-2">
+              <h4 className="text-xs font-bold text-emerald-800 flex items-center gap-1.5">
+                <History className="h-3.5 w-3.5 text-emerald-600" />
+                수강 정정 반영 이력 ({choiceChangeLogs.length}건)
+              </h4>
+              <ul className="max-h-44 overflow-y-auto space-y-1.5 text-[11px]">
+                {choiceChangeLogs.map((log) => {
+                  const id = localStudentMap.get(log.anonId);
+                  const who =
+                    showLocalNames && id ? `${id.studentId} ${id.name}` : log.anonId;
+                  return (
+                    <li
+                      key={log.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/60 px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-mono font-bold text-slate-900">{who}</span>{' '}
+                        <span className="text-slate-700">
+                          {log.droppedSubjectName} → <strong>{log.addedSubjectName}</strong>
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onRevertChoiceChange(log.id)}
+                        title="이 정정 건 되돌리기"
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" />
+                        되돌리기
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
           )}
 

@@ -37,6 +37,8 @@ interface SolveSingleParams {
   jointSubjectIds: Set<string>;
   blockAllowedCredits?: Record<number, number[]>;
   roomCapacities?: RoomCapacity[];
+  homebaseCapacity?: number;
+  optimizeHomebaseOverflow?: boolean;
   lockedBySectionId: Map<string, SectionPlacement>;
   mode: OfflineSolverMode;
 }
@@ -90,11 +92,34 @@ export function computeScheduleObjectiveScore(
     (s, v) => s + (v.concurrentSections - 1),
     0
   );
+  const unavailViolationCount = report.teacherUnavailableViolations.length;
+  const teacherOverloadExcess = report.teacherOverloadViolations.reduce(
+    (s, v) => s + v.excessHours,
+    0
+  );
   const roomViolationExcess = report.roomViolations.reduce(
     (s, v) => s + (v.usedRooms - v.capacity),
     0
   );
   const creditViolationCount = report.creditBlockViolations.length;
+
+  // 홈베이스 공강 수용 초과 페널티 (옵션 활성화 시)
+  let homebaseOverflowTotal = 0;
+  if (params.optimizeHomebaseOverflow) {
+    const cap = Math.max(10, params.homebaseCapacity ?? 90);
+    const assignedByBlock = new Array<number>(params.blockCount).fill(0);
+    for (const st of report.studentAssignments) {
+      for (let b = 0; b < params.blockCount; b++) {
+        if (st.blockAssignments[b]) assignedByBlock[b] += 1;
+      }
+    }
+    for (let b = 0; b < params.blockCount; b++) {
+      const freeCount = report.studentAssignments.length - assignedByBlock[b];
+      if (freeCount > cap) {
+        homebaseOverflowTotal += freeCount - cap;
+      }
+    }
+  }
 
   const dupMap = new Map<string, number>();
   let sameSubjectSameBlock = 0;
@@ -108,9 +133,12 @@ export function computeScheduleObjectiveScore(
   const score =
     report.conflictStudents * 100000 +
     indViolationExcess * 25000 +
+    unavailViolationCount * 20000 +
     deptViolationExcess * 15000 +
     creditViolationCount * 12000 +
     roomViolationExcess * 8000 +
+    teacherOverloadExcess * 2500 +
+    homebaseOverflowTotal * 600 +
     overflow * 400 +
     sameSubjectSameBlock * 150 +
     Math.round(report.loadStdDev * 10);
@@ -118,8 +146,8 @@ export function computeScheduleObjectiveScore(
   return {
     score,
     conflicts: report.conflictStudents,
-    teacherViolations: deptViolationExcess + indViolationExcess,
-    creditRoomViolations: creditViolationCount + roomViolationExcess,
+    teacherViolations: deptViolationExcess + indViolationExcess + unavailViolationCount,
+    creditRoomViolations: creditViolationCount + roomViolationExcess + homebaseOverflowTotal,
     overflow,
   };
 }
@@ -253,7 +281,8 @@ function buildInitialPlacements(
     const roomType = subj.requiredRoomType || '일반교실';
     const roomCap = roomCapMap.get(roomType);
     const elig = eligibleTeachersBySubj.get(subj.id) ?? [];
-    const soloTeacherId = elig.length === 1 ? elig[0].id : undefined;
+    const soloTeacher = elig.length === 1 ? elig[0] : undefined;
+    const soloTeacherId = soloTeacher?.id;
 
     for (let sec = 1; sec <= k; sec++) {
       const sectionId = `${subj.id}-${sec}`;
@@ -281,6 +310,11 @@ function buildInitialPlacements(
           if (busy > 0) {
             penalty += 35000 * busy;
           }
+          if (soloTeacher?.unavailableBlocks?.includes(b)) {
+            penalty += 32000;
+          }
+        } else if (elig.length > 0 && elig.every((t) => t.unavailableBlocks?.includes(b))) {
+          penalty += 30000;
         }
 
         const deptArr = deptLoad.get(subj.department) ?? new Array<number>(blockCount).fill(0);
@@ -622,6 +656,8 @@ export function solveAllScenariosOffline(
     jointSubjectIds: currentJoint,
     blockAllowedCredits: config.blockAllowedCredits,
     roomCapacities: config.roomCapacities,
+    homebaseCapacity: config.homebaseCapacity,
+    optimizeHomebaseOverflow: config.optimizeHomebaseOverflow,
     lockedBySectionId,
     mode,
   });
@@ -691,6 +727,8 @@ export function solveAllScenariosOffline(
     jointSubjectIds: currentJoint,
     blockAllowedCredits: config.blockAllowedCredits,
     roomCapacities: config.roomCapacities,
+    homebaseCapacity: config.homebaseCapacity,
+    optimizeHomebaseOverflow: config.optimizeHomebaseOverflow,
     lockedBySectionId,
     mode,
   });
@@ -739,6 +777,8 @@ export function solveAllScenariosOffline(
     jointSubjectIds: jointSetC,
     blockAllowedCredits: config.blockAllowedCredits,
     roomCapacities: config.roomCapacities,
+    homebaseCapacity: config.homebaseCapacity,
+    optimizeHomebaseOverflow: config.optimizeHomebaseOverflow,
     lockedBySectionId,
     mode,
   });

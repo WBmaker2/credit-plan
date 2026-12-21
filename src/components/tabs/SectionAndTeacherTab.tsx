@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_ROOM_CAPACITIES,
+  getBlockLabel,
   type BlockScenario,
   type DemandAnalysisResult,
   type DemandSnapshot,
@@ -147,6 +148,14 @@ export const SectionAndTeacherTab: React.FC<SectionAndTeacherTabProps> = ({
       ? teacher.subjectIds.filter((id) => id !== subjectId)
       : [...teacher.subjectIds, subjectId];
     onUpdateTeacher(teacher.id, { subjectIds: nextIds });
+  };
+
+  const toggleTeacherUnavailableBlock = (teacher: TeacherProfile, blockIndex: number) => {
+    const curr = teacher.unavailableBlocks ?? [];
+    const next = curr.includes(blockIndex)
+      ? curr.filter((b) => b !== blockIndex)
+      : [...curr, blockIndex].sort((a, b) => a - b);
+    onUpdateTeacher(teacher.id, { unavailableBlocks: next });
   };
 
   return (
@@ -535,7 +544,10 @@ export const SectionAndTeacherTab: React.FC<SectionAndTeacherTabProps> = ({
                 {filteredTeachers.map((teacher) => {
                   const wl = workloadByTeacherId.get(teacher.id);
                   const assignedHours = wl?.assignedHours ?? 0;
-                  const isOverHours = assignedHours > teacher.maxHours;
+                  const otherHours = teacher.otherGradeHours ?? 0;
+                  const totalHours = assignedHours + otherHours;
+                  const isOverHours = totalHours > teacher.maxHours;
+                  const unavailBlocks = teacher.unavailableBlocks ?? [];
                   const deptSubjects = subjects.filter((s) => s.department === teacher.department);
                   const candidateSubjects =
                     deptSubjects.length > 0 ? deptSubjects : subjects;
@@ -569,8 +581,15 @@ export const SectionAndTeacherTab: React.FC<SectionAndTeacherTabProps> = ({
                                 ? 'bg-rose-100 text-rose-700'
                                 : 'bg-indigo-50 text-indigo-700'
                             }`}
+                            title={
+                              otherHours > 0
+                                ? `현재 선택 ${assignedHours}h + 타학년 ${otherHours}h = 총 ${totalHours}h / 최대 ${teacher.maxHours}h`
+                                : `현재 선택 ${assignedHours}h / 최대 ${teacher.maxHours}h`
+                            }
                           >
-                            배정 {assignedHours}h / {teacher.maxHours}h
+                            {otherHours > 0
+                              ? `${assignedHours}+${otherHours}h / ${teacher.maxHours}h`
+                              : `배정 ${assignedHours}h / ${teacher.maxHours}h`}
                           </span>
                           <input
                             type="number"
@@ -612,6 +631,33 @@ export const SectionAndTeacherTab: React.FC<SectionAndTeacherTabProps> = ({
                               }`}
                             >
                               {subj.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Unavailable Blocks Toggle Pills (순회·시간강사·타학년 고정시수 반영) */}
+                      <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-slate-200/70 pt-2">
+                        <span className="text-[10px] font-semibold text-slate-500 mr-1">
+                          불가 블록:
+                        </span>
+                        {Array.from({ length: config.blockCount }, (_, b) => {
+                          const isBlocked = unavailBlocks.includes(b);
+                          return (
+                            <button
+                              key={b}
+                              type="button"
+                              onClick={() => toggleTeacherUnavailableBlock(teacher, b)}
+                              aria-pressed={isBlocked}
+                              title={`${teacher.name} ${getBlockLabel(b)}블록 배정 불가 토글`}
+                              className={`rounded border px-1.5 py-0.5 text-[10px] font-bold transition cursor-pointer ${
+                                isBlocked
+                                  ? 'border-rose-500 bg-rose-600 text-white'
+                                  : 'border-slate-200 bg-white text-slate-500 hover:border-rose-300'
+                              }`}
+                            >
+                              {getBlockLabel(b)}
+                              {isBlocked ? ' 불가' : ''}
                             </button>
                           );
                         })}

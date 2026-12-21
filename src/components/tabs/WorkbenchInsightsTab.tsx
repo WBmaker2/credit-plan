@@ -10,8 +10,11 @@ import {
   Eye,
   EyeOff,
   FileDown,
+  FileSpreadsheet,
   GraduationCap,
+  IdCard,
   Layers3,
+  Loader2,
 } from 'lucide-react';
 import type {
   FreeBlockDistributionReport,
@@ -38,6 +41,7 @@ interface WorkbenchInsightsTabProps {
   graduationAudit: GraduationAuditReport;
   freeBlockReport: FreeBlockDistributionReport;
   isExportingHwpx: boolean;
+  isExportingExcel: boolean;
   onUpdateOtherGradeWorkload: (
     department: string,
     patch: Partial<Omit<OtherGradeWorkload, 'department'>>
@@ -45,9 +49,12 @@ interface WorkbenchInsightsTabProps {
   onUpdateTeacherOtherHours: (teacherId: string, otherGradeHours: number) => void;
   onUpdateGraduationBaseline: (patch: Partial<GraduationCreditBaseline>) => void;
   onUpdateHomebaseCapacity: (capacity: number) => void;
+  onToggleOptimizeHomebaseOverflow: () => void;
   onExportComciganCsv: () => void;
   onExportNeisUploadCsv: (includeRealIdentity: boolean) => void;
   onExportTeacherTimetableCsv: () => void;
+  onExportIntegratedExcel: (includeRealIdentity: boolean) => Promise<void>;
+  onOpenStudentCardsModal: () => void;
   onExportHwpxReport: (overrideMode?: HwpxTemplateMode) => Promise<void>;
 }
 
@@ -59,13 +66,17 @@ export const WorkbenchInsightsTab: React.FC<WorkbenchInsightsTabProps> = ({
   graduationAudit,
   freeBlockReport,
   isExportingHwpx,
+  isExportingExcel,
   onUpdateOtherGradeWorkload,
   onUpdateTeacherOtherHours,
   onUpdateGraduationBaseline,
   onUpdateHomebaseCapacity,
+  onToggleOptimizeHomebaseOverflow,
   onExportComciganCsv,
   onExportNeisUploadCsv,
   onExportTeacherTimetableCsv,
+  onExportIntegratedExcel,
+  onOpenStudentCardsModal,
   onExportHwpxReport,
 }) => {
   const [showLocalNames, setShowLocalNames] = useState(false);
@@ -93,6 +104,27 @@ export const WorkbenchInsightsTab: React.FC<WorkbenchInsightsTabProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void onExportIntegratedExcel(true)}
+              disabled={isExportingExcel}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+            >
+              {isExportingExcel ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+              )}
+              통합 엑셀 .xlsx (6시트)
+            </button>
+            <button
+              type="button"
+              onClick={onOpenStudentCardsModal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+            >
+              <IdCard className="h-3.5 w-3.5" />
+              학생 배정표 카드(.hwpx/인쇄)
+            </button>
             <button
               type="button"
               onClick={onExportComciganCsv}
@@ -349,9 +381,20 @@ export const WorkbenchInsightsTab: React.FC<WorkbenchInsightsTabProps> = ({
                 {freeBlockReport.homebaseCapacity}석
               </span>
             </label>
-            <span className="text-[11px] text-slate-500 tabular-nums">
-              공강 편차 σ={freeBlockReport.freeStdDev}
-            </span>
+            <div className="flex items-center gap-3">
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(config.optimizeHomebaseOverflow)}
+                  onChange={onToggleOptimizeHomebaseOverflow}
+                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                솔버에 홈베이스 초과 회피 반영
+              </label>
+              <span className="text-[11px] text-slate-500 tabular-nums">
+                공강 편차 σ={freeBlockReport.freeStdDev}
+              </span>
+            </div>
           </div>
 
           <div className="space-y-3">

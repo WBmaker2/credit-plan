@@ -34,6 +34,7 @@ import {
   readTextFileWithEncoding,
   type DetectedEncoding,
 } from '../services/privacy/fileDecoder';
+import { parseExcelToCsv } from '../services/export/excelWorkbookIo';
 import { triggerFileDownload } from '../services/export/blockCsvExporter';
 
 interface DemandImportPanelProps {
@@ -70,9 +71,12 @@ interface DemandImportPanelProps {
 interface PendingCsvImport {
   filename: string;
   csvText: string;
-  encoding: DetectedEncoding;
+  encoding: DetectedEncoding | 'xlsx';
   inspection: CsvHeaderInspection;
   mapping: CsvColumnMapping;
+  sourceFile?: File;
+  sheetNames?: string[];
+  selectedSheetName?: string;
 }
 
 export const DemandImportPanel: React.FC<DemandImportPanelProps> = ({
@@ -102,7 +106,29 @@ export const DemandImportPanel: React.FC<DemandImportPanelProps> = ({
   const [isDraggingCsv, setIsDraggingCsv] = useState(false);
   const [pendingCsv, setPendingCsv] = useState<PendingCsvImport | null>(null);
 
-  const stageDemandFile = async (file: File) => {
+  const stageDemandFile = async (file: File, sheetName?: string) => {
+    const isExcel = /\.xlsx$/i.test(file.name);
+    if (isExcel) {
+      const parsed = await parseExcelToCsv(file, sheetName);
+      const inspection = inspectDemandCsvHeaders(parsed.csvText);
+      setPendingCsv({
+        filename: file.name,
+        csvText: parsed.csvText,
+        encoding: 'xlsx',
+        inspection,
+        mapping: {
+          idHeader: inspection.suggestedMapping.idHeader ?? '',
+          nameHeader: inspection.suggestedMapping.nameHeader ?? '',
+          combinedChoicesHeader: inspection.suggestedMapping.combinedChoicesHeader ?? '',
+          choiceColumns: [...(inspection.suggestedMapping.choiceColumns ?? [])],
+        },
+        sourceFile: file,
+        sheetNames: parsed.sheetNames,
+        selectedSheetName: parsed.selectedSheetName,
+      });
+      return;
+    }
+
     const { text, encoding } = await readTextFileWithEncoding(file);
     const inspection = inspectDemandCsvHeaders(text);
     setPendingCsv({
@@ -128,9 +154,15 @@ export const DemandImportPanel: React.FC<DemandImportPanelProps> = ({
   const handleTeacherFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      void readTextFileWithEncoding(file).then(({ text }) => {
-        onImportTeacherCsv(text, file.name);
-      });
+      if (/\.xlsx$/i.test(file.name)) {
+        void parseExcelToCsv(file).then(({ csvText }) => {
+          onImportTeacherCsv(csvText, file.name);
+        });
+      } else {
+        void readTextFileWithEncoding(file).then(({ text }) => {
+          onImportTeacherCsv(text, file.name);
+        });
+      }
     }
     e.target.value = '';
   };
@@ -247,16 +279,16 @@ export const DemandImportPanel: React.FC<DemandImportPanelProps> = ({
         >
           <div className="flex items-center gap-2 text-slate-900 font-semibold">
             <FileSpreadsheet className="h-5 w-5 text-indigo-600" />
-            <span>1. 선택과목 수요조사 CSV</span>
+            <span>1. 선택과목 수요조사 CSV / 엑셀(.xlsx)</span>
           </div>
           <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
-            리로스쿨·나이스·구글폼 CSV (UTF-8 &amp; EUC-KR 자동 인식) · 업로드 시 컬럼 매핑을
-            미리보기 후 확정할 수 있습니다.
+            리로스쿨·나이스·구글시트 원본 <strong>.xlsx</strong> 및 CSV(UTF-8/EUC-KR) 자동 인식 ·
+            업로드 시 시트 선택 및 컬럼 매핑 미리보기 후 확정할 수 있습니다.
           </p>
           <input
             ref={demandInputRef}
             type="file"
-            accept=".csv,text/csv"
+            accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             onChange={handleDemandFileChange}
             className="hidden"
           />
@@ -267,7 +299,7 @@ export const DemandImportPanel: React.FC<DemandImportPanelProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 cursor-pointer"
             >
               <Upload className="h-3.5 w-3.5" />
-              수요조사 CSV 열기
+              CSV / .xlsx 열기
             </button>
             <button
               type="button"
@@ -283,16 +315,16 @@ export const DemandImportPanel: React.FC<DemandImportPanelProps> = ({
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <div className="flex items-center gap-2 text-slate-900 font-semibold">
             <Database className="h-5 w-5 text-slate-700" />
-            <span>2. 개별 교사 / 교원 시수표 CSV</span>
+            <span>2. 개별 교사 / 교원 시수표 CSV · .xlsx</span>
           </div>
           <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
             <strong>개별 교사표</strong>(<code className="text-slate-800">교사명,교과,담당과목,최대시수</code>)
-            또는 <strong>교과별 시수표</strong>(<code className="text-slate-800">교과,교사수,기준시수</code>) 모두 자동 판별합니다.
+            또는 <strong>교과별 시수표</strong>(<code className="text-slate-800">교과,교사수,기준시수</code>) CSV·엑셀(.xlsx) 자동 판별.
           </p>
           <input
             ref={teacherInputRef}
             type="file"
-            accept=".csv,text/csv"
+            accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             onChange={handleTeacherFileChange}
             className="hidden"
           />
@@ -303,7 +335,7 @@ export const DemandImportPanel: React.FC<DemandImportPanelProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer"
             >
               <Upload className="h-3.5 w-3.5" />
-              교사/시수 CSV 열기
+              교사/시수 열기
             </button>
             <button
               type="button"
@@ -333,10 +365,30 @@ export const DemandImportPanel: React.FC<DemandImportPanelProps> = ({
                 CSV 컬럼 매핑 미리보기 — {pendingCsv.filename}
               </h3>
               <p className="text-xs text-indigo-800">
-                감지 인코딩: <strong className="uppercase">{pendingCsv.encoding}</strong> · 총{' '}
+                감지 형식: <strong className="uppercase">{pendingCsv.encoding}</strong> · 총{' '}
                 <strong>{pendingCsv.inspection.rowCount}행</strong> · 자동 매핑을 확인하거나 조정한
                 뒤 확정하세요.
               </p>
+              {pendingCsv.sheetNames && pendingCsv.sheetNames.length > 1 && pendingCsv.sourceFile && (
+                <label className="mt-1.5 inline-flex items-center gap-1.5 text-xs text-indigo-900">
+                  <span className="font-semibold">엑셀 시트 선택:</span>
+                  <select
+                    value={pendingCsv.selectedSheetName ?? pendingCsv.sheetNames[0]}
+                    onChange={(e) => {
+                      if (pendingCsv.sourceFile) {
+                        void stageDemandFile(pendingCsv.sourceFile, e.target.value);
+                      }
+                    }}
+                    className="rounded-md border border-indigo-300 bg-white px-2 py-0.5 text-xs font-semibold"
+                  >
+                    {pendingCsv.sheetNames.map((sn) => (
+                      <option key={sn} value={sn}>
+                        {sn}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <button

@@ -7,6 +7,7 @@ import type {
   LocalStudentMap,
   ScenarioKey,
   SimulationConfig,
+  StudentChoiceChangeLog,
   SubjectMeta,
   TeacherCapacity,
   TeacherProfile,
@@ -37,7 +38,34 @@ const TeacherProfileSchema = z.object({
   department: z.string().min(1),
   subjectIds: z.array(z.string()),
   maxHours: z.number().int().min(1).max(30),
+  otherGradeHours: z.number().int().min(0).max(30).optional(),
+  unavailableBlocks: z.array(z.number().int().min(0).max(7)).optional(),
   note: z.string().optional(),
+});
+
+const OtherGradeWorkloadSchema = z.object({
+  department: z.string().min(1),
+  grade1CommonHours: z.number().int().min(0).max(200),
+  otherElectiveHours: z.number().int().min(0).max(200),
+  schoolTotalTeachers: z.number().int().min(1).max(50).optional(),
+});
+
+const GraduationCreditBaselineSchema = z.object({
+  targetMinElectiveCredits: z.number().int().min(1).max(30),
+  targetMaxElectiveCredits: z.number().int().min(1).max(40),
+  completedByGroup: z.record(z.string(), z.number().int().min(0).max(60)),
+  otherFixedTotalCredits: z.number().int().min(0).max(220),
+});
+
+const StudentChoiceChangeLogSchema = z.object({
+  id: z.string().min(1),
+  timestamp: z.string(),
+  anonId: z.string().min(1),
+  droppedSubjectId: z.string().min(1),
+  droppedSubjectName: z.string().min(1),
+  addedSubjectId: z.string().min(1),
+  addedSubjectName: z.string().min(1),
+  note: z.string(),
 });
 
 const AnonymizedStudentSchema = z.object({
@@ -61,6 +89,11 @@ const SimulationConfigSchema = z.object({
   curriculumVersion: z.enum(['2022', '2015']).optional(),
   blockAllowedCredits: z.record(z.string(), z.array(z.number().int())).optional(),
   roomCapacities: z.array(RoomCapacitySchema).optional(),
+  homebaseCapacity: z.number().int().min(10).max(500).optional(),
+  optimizeHomebaseOverflow: z.boolean().optional(),
+  otherGradeWorkloads: z.array(OtherGradeWorkloadSchema).optional(),
+  graduationBaseline: GraduationCreditBaselineSchema.optional(),
+  hwpxTemplateMode: z.enum(['committee', 'draft']).optional(),
 });
 
 const SavedPlacementSchema = z.object({
@@ -125,6 +158,7 @@ export const ProjectBundleSchema = z.object({
     })
     .optional(),
   committeeReport: CommitteeReportSchema.nullable().optional(),
+  choiceChangeLogs: z.array(StudentChoiceChangeLogSchema).optional().default([]),
 });
 
 export type CreditPlanProjectBundle = z.infer<typeof ProjectBundleSchema>;
@@ -152,6 +186,7 @@ export function exportZeroPiiProjectBundle(params: {
   scenarios: Record<ScenarioKey, BlockScenario>;
   activeScenarioKey: ScenarioKey;
   committeeReport: CommitteeReport | null;
+  choiceChangeLogs?: StudentChoiceChangeLog[];
   snapshots?: DemandSnapshot[];
 }): ExportedProjectBundleResult {
   const {
@@ -165,6 +200,7 @@ export function exportZeroPiiProjectBundle(params: {
     scenarios,
     activeScenarioKey,
     committeeReport,
+    choiceChangeLogs = [],
   } = params;
 
   const stripScenario = (sc: BlockScenario) => ({
@@ -196,7 +232,7 @@ export function exportZeroPiiProjectBundle(params: {
 
   const bundle: CreditPlanProjectBundle = {
     format: 'credit-plan-project',
-    version: '3.0',
+    version: '4.0',
     exportedAt: new Date().toISOString(),
     dataSourceLabel,
     config: {
@@ -214,6 +250,7 @@ export function exportZeroPiiProjectBundle(params: {
       joint: stripScenario(scenarios.joint),
     },
     committeeReport,
+    choiceChangeLogs,
   };
 
   // Zero-PII 런타임 차단 검증

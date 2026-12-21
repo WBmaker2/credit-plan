@@ -6,10 +6,13 @@ import {
   Cpu,
   Download,
   FileDown,
+  FileSpreadsheet,
   FileText,
   FolderArchive,
   GraduationCap,
   Grid3X3,
+  History,
+  IdCard,
   KeyRound,
   Layers,
   Loader2,
@@ -25,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useCreditSimulator } from './hooks/useCreditSimulator';
 import { DemandImportPanel } from './components/DemandImportPanel';
+import { StudentTimetableCardsModal } from './components/StudentTimetableCardsModal';
 import { SectionAndTeacherTab } from './components/tabs/SectionAndTeacherTab';
 import { CoSelectionHeatmapTab } from './components/tabs/CoSelectionHeatmapTab';
 import { BlockDragBoardTab } from './components/tabs/BlockDragBoardTab';
@@ -96,6 +100,7 @@ export function App() {
   const sim = useCreditSimulator();
   const [activeTab, setActiveTab] = useState<ActiveTab>('sections');
   const [draftApiKey, setDraftApiKey] = useState(sim.apiKey);
+  const [isStudentCardsOpen, setIsStudentCardsOpen] = useState(false);
 
   const importDialogRef = useRef<HTMLDialogElement>(null);
   const apiKeyDialogRef = useRef<HTMLDialogElement>(null);
@@ -164,7 +169,9 @@ export function App() {
 
   const ver = sim.activeScenario.verification;
   const totalTeacherViolations =
-    ver.teacherViolations.length + ver.individualTeacherViolations.length;
+    ver.teacherViolations.length +
+    ver.individualTeacherViolations.length +
+    ver.teacherUnavailableViolations.length;
   const totalRoomCreditViolations =
     ver.roomViolations.length + ver.creditBlockViolations.length;
   const conflictZero =
@@ -237,7 +244,7 @@ export function App() {
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               <Upload className="h-3.5 w-3.5 text-indigo-600" />
-              CSV 업로드 · 스냅샷 ({sim.snapshots.length})
+              CSV·엑셀 업로드 · 스냅샷 ({sim.snapshots.length})
             </button>
 
             <button
@@ -404,6 +411,31 @@ export function App() {
 
               <button
                 type="button"
+                onClick={() => void sim.exportIntegratedExcel(true)}
+                disabled={sim.isExportingExcel}
+                title="전체 배정·블록·교사·교과시수·충돌상담·정정이력 6시트 통합 엑셀(.xlsx)"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60 cursor-pointer"
+              >
+                {sim.isExportingExcel ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" />
+                )}
+                통합 .xlsx
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsStudentCardsOpen(true)}
+                title="학생 개인별 이동수업 배정표 카드 (A4 4분할 인쇄 / .hwpx 출력)"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <IdCard className="h-3.5 w-3.5 text-indigo-600" />
+                개인 배정표
+              </button>
+
+              <button
+                type="button"
                 onClick={() => sim.exportBlockAssignmentCsv(true)}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
               >
@@ -417,6 +449,36 @@ export function App() {
 
       {/* Main Content */}
       <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 sm:px-6 py-6 space-y-5">
+        {/* Auto-Saved Session Restore Banner */}
+        {sim.pendingDraft && (
+          <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950 shadow-2xs">
+            <div className="flex items-center gap-2">
+              <History className="h-4 w-4 text-amber-700 shrink-0" />
+              <span>
+                이전 자동저장 작업본이 있습니다:{' '}
+                <strong>{sim.pendingDraft.dataSourceLabel}</strong> (저장 시각:{' '}
+                {new Date(sim.pendingDraft.savedAt).toLocaleString('ko-KR')})
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={sim.restoreWorkspaceDraft}
+                className="rounded-lg bg-amber-700 px-3 py-1 font-semibold text-white hover:bg-amber-800 cursor-pointer"
+              >
+                이전 작업 복원
+              </button>
+              <button
+                type="button"
+                onClick={sim.dismissWorkspaceDraft}
+                className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100 cursor-pointer"
+              >
+                무시하고 새로 시작
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Toast Notification */}
         {sim.toast && (
           <div
@@ -609,12 +671,15 @@ export function App() {
               anonymizedStudents={sim.anonymizedStudents}
               config={sim.config}
               localStudentMap={sim.localStudentMap}
+              choiceChangeLogs={sim.choiceChangeLogs}
               optimizationSummary={sim.optimizationSummary}
               pythonLog={sim.pythonLog}
               onMoveSectionToBlock={sim.moveSectionToBlock}
               onToggleSectionLock={sim.toggleSectionLock}
               onAssignSectionTeacher={sim.assignSectionTeacher}
               onUpdateBlockAllowedCredits={sim.updateBlockAllowedCredits}
+              onApplyConflictSwap={sim.applyConflictSwap}
+              onRevertChoiceChange={sim.revertChoiceChange}
             />
           )}
 
@@ -627,15 +692,19 @@ export function App() {
               graduationAudit={sim.graduationAudit}
               freeBlockReport={sim.freeBlockReport}
               isExportingHwpx={sim.isExportingHwpx}
+              isExportingExcel={sim.isExportingExcel}
               onUpdateOtherGradeWorkload={sim.updateOtherGradeWorkload}
               onUpdateTeacherOtherHours={(teacherId, otherGradeHours) =>
                 sim.updateTeacherProfile(teacherId, { otherGradeHours })
               }
               onUpdateGraduationBaseline={sim.updateGraduationBaseline}
               onUpdateHomebaseCapacity={sim.updateHomebaseCapacity}
+              onToggleOptimizeHomebaseOverflow={sim.toggleOptimizeHomebaseOverflow}
               onExportComciganCsv={sim.exportComciganCsv}
               onExportNeisUploadCsv={sim.exportNeisUploadCsv}
               onExportTeacherTimetableCsv={sim.exportTeacherTimetableCsv}
+              onExportIntegratedExcel={sim.exportIntegratedExcel}
+              onOpenStudentCardsModal={() => setIsStudentCardsOpen(true)}
               onExportHwpxReport={sim.exportHwpxReport}
             />
           )}
@@ -669,7 +738,7 @@ export function App() {
       >
         <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
           <h1 id="import-dialog-title" className="text-base font-bold text-slate-900">
-            수요조사 CSV 업로드 (UTF-8/EUC-KR) & 1~3차 비교 스냅샷
+            수요조사 CSV · 엑셀(.xlsx) 업로드 &amp; 1~3차 비교 스냅샷
           </h1>
           <form method="dialog">
             <button
@@ -791,6 +860,19 @@ export function App() {
           </div>
         </form>
       </dialog>
+
+      {/* Student Personal Timetable Cards Modal (A4 4-up Print + .hwpx Export) */}
+      <StudentTimetableCardsModal
+        isOpen={isStudentCardsOpen}
+        onClose={() => setIsStudentCardsOpen(false)}
+        scenario={sim.activeScenario}
+        subjects={sim.subjects}
+        teachers={sim.teachers}
+        localStudentMap={sim.localStudentMap}
+        config={sim.config}
+        isExportingCardsHwpx={sim.isExportingCardsHwpx}
+        onExportCardsHwpx={sim.exportStudentCardsHwpx}
+      />
     </div>
   );
 }

@@ -148,6 +148,11 @@ export function computeVerificationRankScore(report: ConflictReport): number {
     (s, v) => s + (v.concurrentSections - 1),
     0
   );
+  const unavailCount = report.teacherUnavailableViolations.length;
+  const overloadExcess = report.teacherOverloadViolations.reduce(
+    (s, v) => s + v.excessHours,
+    0
+  );
   const roomExcess = report.roomViolations.reduce(
     (s, v) => s + (v.usedRooms - v.capacity),
     0
@@ -157,9 +162,11 @@ export function computeVerificationRankScore(report: ConflictReport): number {
   return (
     report.conflictStudents * 100000 +
     indExcess * 25000 +
+    unavailCount * 20000 +
     deptExcess * 15000 +
     report.creditBlockViolations.length * 12000 +
     roomExcess * 8000 +
+    overloadExcess * 2500 +
     overflow * 400 +
     Math.round(report.loadStdDev * 10)
   );

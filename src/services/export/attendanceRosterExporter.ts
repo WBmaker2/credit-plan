@@ -4,6 +4,7 @@ import type {
   BlockScenario,
   LocalStudentMap,
   SimulationConfig,
+  StudentChoiceChangeLog,
   SubjectMeta,
   TeacherProfile,
 } from '../../types/creditPlan';
@@ -196,6 +197,7 @@ export async function buildAttendanceRosterZip(params: {
   students: AnonymizedStudent[];
   localStudentMap: LocalStudentMap;
   config: SimulationConfig;
+  choiceChangeLogs?: StudentChoiceChangeLog[];
   includeRealIdentity?: boolean;
 }): Promise<BuiltRosterZipResult> {
   const {
@@ -205,6 +207,7 @@ export async function buildAttendanceRosterZip(params: {
     students,
     localStudentMap,
     config,
+    choiceChangeLogs = [],
     includeRealIdentity = true,
   } = params;
 
@@ -243,6 +246,36 @@ export async function buildAttendanceRosterZip(params: {
     includeRealIdentity: useReal,
   });
   zip.file('02_충돌학생_1대1_상담대안표.csv', counselingCsv);
+
+  // 3.5. 수강 정정 반영 이력 (있는 경우)
+  if (choiceChangeLogs.length > 0) {
+    const logHeader = useReal
+      ? ['정정일시', '학번', '성명', '익명코드', '취소과목', '변경과목', '상담메모']
+      : ['정정일시', '익명코드', '취소과목', '변경과목', '상담메모'];
+    const logLines = [logHeader.map(escapeCsvCell).join(',')];
+    for (const log of choiceChangeLogs) {
+      const identity = localStudentMap.get(log.anonId);
+      const row = useReal
+        ? [
+            log.timestamp,
+            identity?.studentId ?? log.anonId,
+            identity?.name ?? '(익명)',
+            log.anonId,
+            log.droppedSubjectName,
+            log.addedSubjectName,
+            log.note,
+          ]
+        : [
+            log.timestamp,
+            log.anonId,
+            log.droppedSubjectName,
+            log.addedSubjectName,
+            log.note,
+          ];
+      logLines.push(row.map(escapeCsvCell).join(','));
+    }
+    zip.file('03_수강정정_반영이력.csv', `\uFEFF${logLines.join('\r\n')}\r\n`);
+  }
 
   // 4. 분반별 출석부 생성 (sectionId -> 학생 목록)
   const membersBySection = new Map<string, string[]>();

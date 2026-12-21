@@ -6,9 +6,11 @@ import type {
   GraduationAuditReport,
   HwpxTemplateMode,
   MultiGradePoolReport,
+  ScenarioKey,
   SimulationConfig,
   SubjectMeta,
   TeacherCapacity,
+  TeacherProfile,
 } from '../../../types/creditPlan';
 import { getBlockLabel } from '../../../types/creditPlan';
 import { deriveScenarioAnalysis } from '../../analyzer/scenarioMetrics';
@@ -122,8 +124,10 @@ function buildTableXml(
 export interface ReportSectionInput {
   analysis: DemandAnalysisResult;
   scenario: BlockScenario;
+  allScenarios?: Record<ScenarioKey, BlockScenario>;
   subjects: SubjectMeta[];
   teacherCapacities?: TeacherCapacity[];
+  teachers?: TeacherProfile[];
   report: CommitteeReport;
   config: SimulationConfig;
   templateMode?: HwpxTemplateMode;
@@ -137,8 +141,10 @@ export function buildReportSectionXml(input: ReportSectionInput): string {
   const {
     analysis: baseAnalysis,
     scenario,
+    allScenarios,
     subjects,
     teacherCapacities,
+    teachers = [],
     report,
     config,
     templateMode = config.hwpxTemplateMode ?? 'committee',
@@ -158,6 +164,7 @@ export function buildReportSectionXml(input: ReportSectionInput): string {
   const analysis = deriveScenarioAnalysis(baseAnalysis, scenario, subjects, fallbackCaps);
 
   const subjectMap = new Map(subjects.map((s) => [s.id, s]));
+  const teacherMap = new Map(teachers.map((t) => [t.id, t]));
   const todayStr = new Date().toLocaleDateString('ko-KR', {
     year: 'numeric',
     month: 'long',
@@ -172,7 +179,8 @@ export function buildReportSectionXml(input: ReportSectionInput): string {
 
   const totalTeacherViolationCount =
     scenario.verification.teacherViolations.length +
-    scenario.verification.individualTeacherViolations.length;
+    scenario.verification.individualTeacherViolations.length +
+    scenario.verification.teacherUnavailableViolations.length;
   const totalRoomCreditViolationCount =
     scenario.verification.roomViolations.length +
     scenario.verification.creditBlockViolations.length;
@@ -247,7 +255,7 @@ export function buildReportSectionXml(input: ReportSectionInput): string {
     ];
   });
 
-  // 4. 최종 이동수업 블록 편성표
+  // 4. 최종 이동수업 블록 편성표 (담당교사 · 특별실 포함)
   const blockRows: TableCellSpec[][] = Array.from({ length: config.blockCount }, (_, b) => {
     const inBlock = scenario.placements
       .filter((p) => p.blockIndex === b)
@@ -256,9 +264,19 @@ export function buildReportSectionXml(input: ReportSectionInput): string {
       inBlock.length > 0
         ? inBlock
             .map((p) => {
-              const name = subjectMap.get(p.subjectId)?.name ?? p.subjectId;
+              const subj = subjectMap.get(p.subjectId);
+              const name = subj?.name ?? p.subjectId;
               const load = scenario.verification.sectionLoads[p.sectionId] ?? 0;
-              return `${name}(${p.sectionIndex}반, ${load}명)`;
+              const tid =
+                p.assignedTeacherId ?? scenario.verification.resolvedSectionTeachers[p.sectionId];
+              const tName = tid ? (teacherMap.get(tid)?.name ?? tid) : '';
+              const room = subj?.requiredRoomType;
+              const metaParts = [
+                `${p.sectionIndex}반/${load}명`,
+                ...(tName ? [tName] : []),
+                ...(room && room !== '일반교실' ? [room] : []),
+              ];
+              return `${name}(${metaParts.join('·')})`;
             })
             .join(', ')
         : '배정 분반 없음';
@@ -269,6 +287,9 @@ export function buildReportSectionXml(input: ReportSectionInput): string {
     }
     for (const v of scenario.verification.individualTeacherViolations.filter((x) => x.blockIndex === b)) {
       issues.push(`${v.teacherName} 동시수업`);
+    }
+    for (const v of scenario.verification.teacherUnavailableViolations.filter((x) => x.blockIndex === b)) {
+      issues.push(`${v.teacherName} 불가블록`);
     }
     for (const v of scenario.verification.roomViolations.filter((x) => x.blockIndex === b)) {
       issues.push(`${v.roomType} 초과`);
@@ -285,6 +306,29 @@ export function buildReportSectionXml(input: ReportSectionInput): string {
       { text: status, align: 'center' },
     ];
   });
+
+  // 시나리오 A/B/C 의사결정 비교 요약 표 (allScenarios 제공 시)
+  const scenarioComparisonRows: TableCellSpec[][] = allScenarios
+    ? (['current', 'expand', 'joint'] as ScenarioKey[]).map((key) => {
+        const sc = allScenarios[key];
+        const scAnalysis = deriveScenarioAnalysis(baseAnalysis, sc, subjects, fallbackCaps);
+        const tViol =
+          sc.verification.teacherViolations.length +
+          sc.verification.individualTeacherViolations.length +
+          sc.verification.teacherUnavailableViolations.length;
+        const rcViol =
+          sc.verification.roomViolations.length + sc.verification.creditBlockViolations.length;
+        const isAdopted = sc.key === scenario.key;
+        return [
+          { text: isAdopted ? `★ ${sc.title} (채택)` : sc.title, align: 'left' },
+          { text: `${scAnalysis.totalSections}분반`, align: 'center' },
+          { text: `${scAnalysis.totalRequiredHours}h`, align: 'center' },
+          { text: `${sc.verification.conflictStudents}명 (${sc.verification.conflictRate}%)`, align: 'center' },
+          { text: `교사 ${tViol} / 교실·학점 ${rcViol}`, align: 'center' },
+          { text: `${sc.verification.overCapacitySections.length}반`, align: 'center' },
+        ];
+      })
+    : [];
 
   // 행정안전부 표준 공문서 기안문 양식 (K-에듀파인 전자결재 첨부용)
   if (templateMode === 'draft') {
@@ -470,10 +514,20 @@ ${draftParts.join('\n')}
 
     paragraph('4. 최종 이동수업 블록 편성표 및 전수 충돌 검증 결과', { paraPr: 0, charPr: 2 }),
     buildTableXml(
-      ['블록', '분반 수', '편성 과목 (분반, 배정 인원)', '교사·교실·학점 점검'],
+      ['블록', '분반 수', '편성 과목 (분반/인원·담당교사·특별실)', '교사·교실·학점 점검'],
       blockRows,
       [11, 10, 61, 18]
     ),
+    ...(scenarioComparisonRows.length > 0
+      ? [
+          paragraph('4-1. 3종 편성 시나리오 의사결정 비교 요약', { paraPr: 0, charPr: 3 }),
+          buildTableXml(
+            ['편성 시나리오', '총 분반', '필요 시수', '충돌 학생', '제약 위반', '정원초과'],
+            scenarioComparisonRows,
+            [33, 11, 11, 16, 18, 11]
+          ),
+        ]
+      : []),
 
     paragraph('5. 교육과정위원회 심의 소견 및 운영 대책', { paraPr: 0, charPr: 2 }),
     paragraph('가. 종합 심의 소견', { paraPr: 0, charPr: 3 }),

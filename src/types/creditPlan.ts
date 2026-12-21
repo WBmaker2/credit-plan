@@ -32,6 +32,8 @@ export interface TeacherProfile {
   maxHours: number;
   /** 타 학년(1학년 공통·3학년 선택 등) 기배정 시수 */
   otherGradeHours?: number;
+  /** 배정 불가 이동수업 블록 인덱스 목록 (0=A, 1=B, ... — 순회·시간강사·타학년 고정시수 반영) */
+  unavailableBlocks?: number[];
   note?: string;
 }
 
@@ -97,6 +99,8 @@ export interface SimulationConfig {
   roomCapacities?: RoomCapacity[];
   /** 홈베이스·자습실 동시 수용 가능 좌석 수 (공강 학생 관리용, 기본 90명) */
   homebaseCapacity?: number;
+  /** 솔버 목적함수에 홈베이스 공강 초과 최소화 페널티 반영 여부 */
+  optimizeHomebaseOverflow?: boolean;
   /** 다학년 통합 시수 풀 설정 */
   otherGradeWorkloads?: OtherGradeWorkload[];
   /** 2022 개정 192학점 졸업 이수 검증 기준 프로필 */
@@ -202,6 +206,25 @@ export interface IndividualTeacherViolation {
   sectionIds: string[];
 }
 
+export interface TeacherUnavailableViolation {
+  teacherId: string;
+  teacherName: string;
+  department: string;
+  blockIndex: number;
+  sectionId: string;
+}
+
+export interface TeacherOverloadViolation {
+  teacherId: string;
+  teacherName: string;
+  department: string;
+  otherGradeHours: number;
+  assignedHours: number;
+  totalHours: number;
+  maxHours: number;
+  excessHours: number;
+}
+
 export interface CreditBlockViolation {
   sectionId: string;
   subjectId: string;
@@ -256,6 +279,10 @@ export interface ConflictReport {
   teacherViolations: TeacherSimultaneousViolation[];
   /** 개별 교사 동시수업 위반 */
   individualTeacherViolations: IndividualTeacherViolation[];
+  /** 개별 교사 불가 블록 배정 위반 */
+  teacherUnavailableViolations: TeacherUnavailableViolation[];
+  /** 전 학년(타 학년 기배정 + 현재 선택) 합산 최대 시수 초과 교사 목록 */
+  teacherOverloadViolations: TeacherOverloadViolation[];
   /** 블록별 허용 학점 불일치 위반 */
   creditBlockViolations: CreditBlockViolation[];
   /** 특별실/교실 동시 수용 초과 위반 */
@@ -400,6 +427,24 @@ export interface FreeBlockDistributionReport {
   overflowBlocks: FreeBlockSlotStat[];
   slots: FreeBlockSlotStat[];
   freeStdDev: number;
+}
+
+export interface StudentChoiceChangeLog {
+  id: string;
+  timestamp: string;
+  anonId: string;
+  droppedSubjectId: string;
+  droppedSubjectName: string;
+  addedSubjectId: string;
+  addedSubjectName: string;
+  note: string;
+}
+
+export interface WorkspaceDraftRecord {
+  id: string;
+  savedAt: string;
+  dataSourceLabel: string;
+  bundleJson: string;
 }
 
 export const DEFAULT_ROOM_CAPACITIES: RoomCapacity[] = [

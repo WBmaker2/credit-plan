@@ -12,8 +12,10 @@ import type {
   StudentBlockSlot,
   SubjectMeta,
   TeacherCapacity,
+  TeacherOverloadViolation,
   TeacherProfile,
   TeacherSimultaneousViolation,
+  TeacherUnavailableViolation,
   TeacherWorkloadSummary,
 } from '../../types/creditPlan';
 import { getBlockLabel } from '../../types/creditPlan';
@@ -159,6 +161,8 @@ function evaluateIndividualTeachers(
   blockCount: number
 ): {
   individualTeacherViolations: IndividualTeacherViolation[];
+  teacherUnavailableViolations: TeacherUnavailableViolation[];
+  teacherOverloadViolations: TeacherOverloadViolation[];
   unassignedTeacherSections: string[];
   resolvedSectionTeachers: Record<string, string>;
   teacherWorkloads: TeacherWorkloadSummary[];
@@ -166,6 +170,8 @@ function evaluateIndividualTeachers(
   if (teachers.length === 0) {
     return {
       individualTeacherViolations: [],
+      teacherUnavailableViolations: [],
+      teacherOverloadViolations: [],
       unassignedTeacherSections: [],
       resolvedSectionTeachers: {},
       teacherWorkloads: [],
@@ -246,10 +252,16 @@ function evaluateIndividualTeachers(
     for (const cand of candidates) {
       const tbKey = `${cand.id}::${p.blockIndex}`;
       const busyCount = teacherBlockSections.get(tbKey)?.length ?? 0;
+      const isUnavailable = cand.unavailableBlocks?.includes(p.blockIndex) ? 1 : 0;
       const usedHours = hoursByTeacher.get(cand.id) ?? 0;
-      const overHours = Math.max(0, usedHours + credits - cand.maxHours);
-      // 같은 블록 중복 수업(치명) > 최대 시수 초과 > 누적 시수 균형
-      const cost = busyCount * 100000 + overHours * 1000 + usedHours * 10;
+      const otherHours = cand.otherGradeHours ?? 0;
+      const overHours = Math.max(0, otherHours + usedHours + credits - cand.maxHours);
+      // 같은 블록 중복 수업(치명) > 불가 블록 배정 > 전학년 합산 시수 초과 > 누적 시수 균형
+      const cost =
+        busyCount * 100000 +
+        isUnavailable * 50000 +
+        overHours * 1000 +
+        (otherHours + usedHours) * 10;
       if (cost < bestCost) {
         bestCost = cost;
         bestTeacher = cand;
@@ -280,9 +292,45 @@ function evaluateIndividualTeachers(
     (a, b) => a.blockIndex - b.blockIndex || a.teacherName.localeCompare(b.teacherName)
   );
 
-  // 4) 개별 교사별 시수 요약
+  // 3.5) 개별 교사 불가 블록 위반 수집
+  const teacherUnavailableViolations: TeacherUnavailableViolation[] = [];
+  for (const p of validPlacements) {
+    const tid = resolvedSectionTeachers[p.sectionId];
+    if (!tid) continue;
+    const teacher = teacherById.get(tid);
+    if (!teacher) continue;
+    if (teacher.unavailableBlocks?.includes(p.blockIndex)) {
+      teacherUnavailableViolations.push({
+        teacherId: teacher.id,
+        teacherName: teacher.name,
+        department: teacher.department,
+        blockIndex: p.blockIndex,
+        sectionId: p.sectionId,
+      });
+    }
+  }
+  teacherUnavailableViolations.sort(
+    (a, b) => a.blockIndex - b.blockIndex || a.teacherName.localeCompare(b.teacherName)
+  );
+
+  // 4) 개별 교사별 시수 요약 및 전 학년 통합 시수 초과 수집
+  const teacherOverloadViolations: TeacherOverloadViolation[] = [];
   const teacherWorkloads: TeacherWorkloadSummary[] = teachers.map((t) => {
     const assignedHours = hoursByTeacher.get(t.id) ?? 0;
+    const otherGradeHours = t.otherGradeHours ?? 0;
+    const totalHours = otherGradeHours + assignedHours;
+    if (totalHours > t.maxHours) {
+      teacherOverloadViolations.push({
+        teacherId: t.id,
+        teacherName: t.name,
+        department: t.department,
+        otherGradeHours,
+        assignedHours,
+        totalHours,
+        maxHours: t.maxHours,
+        excessHours: totalHours - t.maxHours,
+      });
+    }
     const secIds = sectionsByTeacher.get(t.id) ?? [];
     return {
       teacherId: t.id,
@@ -291,14 +339,17 @@ function evaluateIndividualTeachers(
       assignedSections: secIds.length,
       assignedHours,
       maxHours: t.maxHours,
-      balanceHours: t.maxHours - assignedHours,
+      balanceHours: t.maxHours - totalHours,
       sectionIds: secIds,
       subjectNames: Array.from(subjectsByTeacher.get(t.id) ?? []),
     };
   });
+  teacherOverloadViolations.sort((a, b) => b.excessHours - a.excessHours);
 
   return {
     individualTeacherViolations,
+    teacherUnavailableViolations,
+    teacherOverloadViolations,
     unassignedTeacherSections,
     resolvedSectionTeachers,
     teacherWorkloads,
@@ -690,6 +741,8 @@ export function verifyBlockSchedule(options: VerifyOptions): ConflictReport {
   // Individual teacher simultaneous violations & workloads
   const {
     individualTeacherViolations,
+    teacherUnavailableViolations,
+    teacherOverloadViolations,
     unassignedTeacherSections,
     resolvedSectionTeachers,
     teacherWorkloads,
@@ -776,6 +829,8 @@ export function verifyBlockSchedule(options: VerifyOptions): ConflictReport {
     overCapacitySections,
     teacherViolations,
     individualTeacherViolations,
+    teacherUnavailableViolations,
+    teacherOverloadViolations,
     creditBlockViolations,
     roomViolations,
     unassignedTeacherSections,
