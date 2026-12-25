@@ -132,7 +132,7 @@ export function useCreditSimulator() {
   );
   const [isAnonymousSnapshotLoaded, setIsAnonymousSnapshotLoaded] = useState(false);
 
-  // API Key (BYOK, localStorage)
+  // API Key (BYOK)
   const [apiKey, setApiKeyState] = useState<string>(() => loadStoredApiKey());
 
   // Scenarios & Active Selection
@@ -196,9 +196,9 @@ export function useCreditSimulator() {
     });
   }, []);
 
-  const setApiKey = useCallback((key: string) => {
+  const setApiKey = useCallback((key: string, publicPc?: boolean) => {
     setApiKeyState(key);
-    saveStoredApiKey(key);
+    saveStoredApiKey(key, publicPc);
   }, []);
 
   const pushUndoCheckpoint = useCallback(() => {
