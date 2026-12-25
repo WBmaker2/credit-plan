@@ -34,6 +34,7 @@ import { CoSelectionHeatmapTab } from './components/tabs/CoSelectionHeatmapTab';
 import { BlockDragBoardTab } from './components/tabs/BlockDragBoardTab';
 import { CommitteeReportTab } from './components/tabs/CommitteeReportTab';
 import { WorkbenchInsightsTab } from './components/tabs/WorkbenchInsightsTab';
+import { loadPublicPcMode } from './services/gemini/geminiClient';
 import { getBlockLabel } from './types/creditPlan';
 
 type ActiveTab = 'sections' | 'heatmap' | 'blocks' | 'report' | 'workbench';
@@ -100,6 +101,7 @@ export function App() {
   const sim = useCreditSimulator();
   const [activeTab, setActiveTab] = useState<ActiveTab>('sections');
   const [draftApiKey, setDraftApiKey] = useState(sim.apiKey);
+  const [publicPc, setPublicPc] = useState(loadPublicPcMode);
   const [isStudentCardsOpen, setIsStudentCardsOpen] = useState(false);
 
   const importDialogRef = useRef<HTMLDialogElement>(null);
@@ -145,12 +147,13 @@ export function App() {
 
   const openApiKeyDialog = () => {
     setDraftApiKey(sim.apiKey);
+    setPublicPc(loadPublicPcMode());
     apiKeyDialogRef.current?.showModal();
   };
 
   const handleSaveApiKey = (e: React.FormEvent) => {
     e.preventDefault();
-    sim.setApiKey(draftApiKey);
+    sim.setApiKey(draftApiKey, publicPc);
     apiKeyDialogRef.current?.close();
   };
 
@@ -797,8 +800,7 @@ export function App() {
         </div>
         <form onSubmit={handleSaveApiKey} className="p-6 space-y-4">
           <p className="text-xs text-slate-600 leading-relaxed">
-            API 키는 현재 창에만 보관되고 <strong className="text-slate-800">창을 닫으면 자동으로 지워지며</strong>,{' '}
-            <strong className="text-slate-800">gemini-3.5-flash-lite</strong>의{' '}
+            API 키는 이 브라우저에만 저장되며, <strong className="text-slate-800">gemini-3.5-flash-lite</strong>의{' '}
             <code>code_execution</code> 블록 최적화 및 교육과정위원회 심의 소견 생성에 사용됩니다.
             키를 입력하지 않아도 오프라인 솔버와 <code>.hwpx</code>/CSV 내보내기를 모두 사용할 수
             있습니다.
@@ -816,6 +818,21 @@ export function App() {
               placeholder="AIza..."
               className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-500 focus:outline-none"
             />
+          </label>
+
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <input
+              type="checkbox"
+              checked={publicPc}
+              onChange={(e) => setPublicPc(e.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 accent-indigo-600"
+            />
+            <span className="text-xs">
+              <strong className="text-slate-800">공용 PC (창을 닫으면 API 키 자동 삭제)</strong>
+              <span className="mt-0.5 block text-[11px] text-slate-500">
+                체크하지 않으면 이 브라우저에 키를 계속 기억합니다.
+              </span>
+            </span>
           </label>
 
           <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
