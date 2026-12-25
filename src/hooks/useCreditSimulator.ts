@@ -132,7 +132,7 @@ export function useCreditSimulator() {
   );
   const [isAnonymousSnapshotLoaded, setIsAnonymousSnapshotLoaded] = useState(false);
 
-  // API Key (BYOK, localStorage)
+  // API Key (BYOK, sessionStorage)
   const [apiKey, setApiKeyState] = useState<string>(() => loadStoredApiKey());
 
   // Scenarios & Active Selection

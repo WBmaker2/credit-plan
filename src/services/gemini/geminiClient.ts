@@ -5,7 +5,14 @@ export const GEMINI_MODEL_ID = 'gemini-3.5-flash-lite';
 
 export function loadStoredApiKey(): string {
   try {
-    return window.localStorage.getItem(API_KEY_STORAGE_KEY) ?? '';
+    const sessionKey = window.sessionStorage.getItem(API_KEY_STORAGE_KEY);
+    const legacyKey = window.localStorage.getItem(API_KEY_STORAGE_KEY);
+    if (legacyKey !== null) {
+      // 예전 버전이 계속 남겨 둔 키는 현재 창으로 옮기고 지운다.
+      if (!sessionKey) window.sessionStorage.setItem(API_KEY_STORAGE_KEY, legacyKey);
+      window.localStorage.removeItem(API_KEY_STORAGE_KEY);
+    }
+    return sessionKey || legacyKey || '';
   } catch {
     return '';
   }
@@ -14,10 +21,11 @@ export function loadStoredApiKey(): string {
 export function saveStoredApiKey(apiKey: string): void {
   try {
     const trimmed = apiKey.trim();
+    window.localStorage.removeItem(API_KEY_STORAGE_KEY);
     if (!trimmed) {
-      window.localStorage.removeItem(API_KEY_STORAGE_KEY);
+      window.sessionStorage.removeItem(API_KEY_STORAGE_KEY);
     } else {
-      window.localStorage.setItem(API_KEY_STORAGE_KEY, trimmed);
+      window.sessionStorage.setItem(API_KEY_STORAGE_KEY, trimmed);
     }
   } catch {
     // Ignore storage errors in restricted contexts

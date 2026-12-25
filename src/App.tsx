@@ -797,8 +797,8 @@ export function App() {
         </div>
         <form onSubmit={handleSaveApiKey} className="p-6 space-y-4">
           <p className="text-xs text-slate-600 leading-relaxed">
-            API 키는 브라우저 <code className="rounded bg-slate-100 px-1">localStorage</code>에만
-            저장되며, <strong className="text-slate-800">gemini-3.5-flash-lite</strong>의{' '}
+            API 키는 현재 창에만 보관되고 <strong className="text-slate-800">창을 닫으면 자동으로 지워지며</strong>,{' '}
+            <strong className="text-slate-800">gemini-3.5-flash-lite</strong>의{' '}
             <code>code_execution</code> 블록 최적화 및 교육과정위원회 심의 소견 생성에 사용됩니다.
             키를 입력하지 않아도 오프라인 솔버와 <code>.hwpx</code>/CSV 내보내기를 모두 사용할 수
             있습니다.
