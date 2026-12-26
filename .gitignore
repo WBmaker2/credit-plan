@@ -2,3 +2,11 @@ node_modules
 dist
 .DS_Store
 *.local
+
+# 비밀 값이 든 환경 설정 파일은 올리지 않음 (예시 파일은 계속 추적)
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+!.env.*.example
